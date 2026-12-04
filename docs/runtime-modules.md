@@ -181,9 +181,9 @@ manifest; the next owner to start refuses them. There is no content cache.
 The public build helpers keep their Promise-based API; `readBuildManifest` and
 `readPackageBuildManifest` accept `{ verify: true }` for host-side verification.
 
-The IPC package packs runtime JS/types, generated proto and MIT license. Registry publication is
-separate authorization. Prepared IPC and consumer tarballs can be installed together before a
-registry release; do not bundle or copy Factory source/build helpers into the consumer. Run
+The IPC package packs runtime JS/types, generated proto and MIT license. It is released to npm with
+Core at one version (see the [release guide](npm-release.md)); IPC pins that exact Core. Consumers
+depend on both published packages; do not bundle or copy Factory source/build helpers into the consumer. Run
 `npm run test:external-ipc` for registry dependency acquisition and isolated external package
 smoke; it is separate from the default offline suite. Its runtime uses disposable AppData,
 concurrent clients, a relocated installed package, stale-artifact rejection at host start,

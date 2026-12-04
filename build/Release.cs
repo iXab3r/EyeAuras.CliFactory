@@ -3,8 +3,11 @@ using System.Text.Json;
 using Cake.Core;
 using Cake.Frosting;
 
-/// <summary>Evidence binding one tested archive to its source revision and npm stage.</summary>
-public sealed record ReleaseManifest(string name, string version, string commit, string file, string shasum, string integrity);
+/// <summary>One tested archive of the release set.</summary>
+public sealed record ReleaseArchive(string name, string file, string shasum, string integrity);
+
+/// <summary>Evidence binding every tested archive to one version and source revision.</summary>
+public sealed record ReleaseManifest(string version, string commit, ReleaseArchive[] packages);
 
 /// <summary>Runs staged publication only; approval remains an owner action on npm.</summary>
 public sealed class ReleaseFlow(BuildContext context) : IDisposable
@@ -12,24 +15,27 @@ public sealed class ReleaseFlow(BuildContext context) : IDisposable
     private const string Registry = "https://registry.npmjs.org/";
     private readonly string temporary = Path.Combine(Path.GetTempPath(), "factory-release-" + Guid.NewGuid());
     private readonly JsonSerializerOptions json = new() { WriteIndented = true };
+    private readonly Dictionary<string, string> stageIds = new();
     private ReleaseManifest manifest = null!;
-    private string Archive => Path.Combine(context.ReleaseDirectory, manifest.file);
+    private string Archive(ReleaseArchive archive) => Path.Combine(context.ReleaseDirectory, archive.file);
 
     public async Task Execute(string mode)
     {
         if (context.DryRun && mode != "dry-run") throw new CakeException("Use target DryRun with --dry-run.");
         await new CheckReleaseTask().RunAsync(context);
         manifest = JsonSerializer.Deserialize<ReleaseManifest>(File.ReadAllText(Path.Combine(context.ReleaseDirectory, "release-manifest.json")))!;
-        if (manifest.name != "@eyeauras/cli-factory" || manifest.version != context.RequireVersion() || manifest.commit != Environment.GetEnvironmentVariable("RELEASE_REVISION")
-            || Path.GetFileName(manifest.file) != manifest.file || Integrity(Archive) != manifest.integrity)
-            throw new CakeException("Release archive does not match the source manifest.");
+        if (manifest.packages is null || manifest.version != context.RequireVersion() || manifest.commit != Environment.GetEnvironmentVariable("RELEASE_REVISION")
+            || !manifest.packages.Select(archive => archive.name).SequenceEqual(BuildContext.Packages.Select(package => package.Name))
+            || manifest.packages.Any(archive => Path.GetFileName(archive.file) != archive.file || Integrity(Archive(archive)) != archive.integrity))
+            throw new CakeException("Release archives do not match the source manifest.");
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(temporary);
         else Directory.CreateDirectory(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         File.WriteAllText(Path.Combine(temporary, "npmrc"), "");
         File.WriteAllText(Path.Combine(temporary, "global-npmrc"), "");
         if (mode == "dry-run")
         {
-            await Npm(context.Root, ["publish", Archive, "--dry-run", "--access", "public", "--tag", "latest"]);
+            foreach (var archive in manifest.packages)
+                await Npm(context.Root, ["publish", Archive(archive), "--dry-run", "--access", "public", "--tag", "latest"]);
             Receipt("dry-run-verified");
         }
         else if (mode == "stage") await Stage();
@@ -46,34 +52,60 @@ public sealed class ReleaseFlow(BuildContext context) : IDisposable
         if (string.IsNullOrWhiteSpace(token)) throw new CakeException("Staging requires NPM_TOKEN.");
         File.WriteAllText(Path.Combine(temporary, "npmrc"), "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n");
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(temporary, "npmrc"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        using var stages = JsonDocument.Parse(await Npm(context.Root, ["stage", "list", manifest.name, "--json"], token));
-        if (stages.RootElement.EnumerateArray().Any(item => item.GetProperty("version").GetString() == manifest.version))
-            throw new CakeException("This version already has a stage; inspect its receipt before retrying.");
-        using var staged = JsonDocument.Parse(await Npm(context.Root, ["stage", "publish", Archive, "--json", "--access", "public", "--tag", "latest"], token));
-        var package = staged.RootElement.GetProperty(manifest.name);
-        var id = package.GetProperty("stageId").GetString()!;
-        // Keep the remote identity before checking metadata or downloading bytes.
-        Receipt("staged-unverified", id);
-        if (!Guid.TryParse(id, out _) || package.GetProperty("name").GetString() != manifest.name
-            || package.GetProperty("version").GetString() != manifest.version || package.GetProperty("integrity").GetString() != manifest.integrity)
-            throw new CakeException("Stage metadata differs from the tested archive; inspect the saved stage ID.");
-        var download = Path.Combine(temporary, "download");
-        Directory.CreateDirectory(download);
-        await Npm(download, ["stage", "download", id], token);
-        var archives = Directory.GetFiles(download, "*.tgz");
-        if (archives.Length != 1 || Integrity(archives[0]) != manifest.integrity)
-            throw new CakeException("Downloaded stage differs from the tested archive; inspect the saved stage ID.");
-        Receipt("awaiting-2fa-approval", id);
-        Console.WriteLine($"Stage {id} verified: {manifest.name}@{manifest.version}. Owner approval is required on npm.");
+        // Check every package before staging any, so an existing stage never leaves a partial set.
+        foreach (var archive in manifest.packages)
+        {
+            // Staging a package that does not exist yet creates it (with a 0.0.0-stage placeholder),
+            // so a package absent from the registry cannot already have a stage to inspect.
+            if (!await Published(archive.name)) continue;
+            using var stages = JsonDocument.Parse(await Npm(context.Root, ["stage", "list", archive.name, "--json"], token));
+            if (stages.RootElement.EnumerateArray().Any(item => item.GetProperty("version").GetString() == manifest.version))
+                throw new CakeException($"{archive.name}@{manifest.version} already has a stage; inspect its receipt before retrying.");
+        }
+        // Core first: IPC pins this exact Core version.
+        foreach (var archive in manifest.packages)
+        {
+            using var staged = JsonDocument.Parse(await Npm(context.Root, ["stage", "publish", Archive(archive), "--json", "--access", "public", "--tag", "latest"], token));
+            var package = staged.RootElement.GetProperty(archive.name);
+            var id = package.GetProperty("stageId").GetString()!;
+            stageIds[archive.name] = id;
+            // Keep the remote identity before checking metadata or downloading bytes.
+            Receipt("staged-unverified");
+            if (!Guid.TryParse(id, out _) || package.GetProperty("name").GetString() != archive.name
+                || package.GetProperty("version").GetString() != manifest.version || package.GetProperty("integrity").GetString() != archive.integrity)
+                throw new CakeException($"Stage metadata of {archive.name} differs from the tested archive; inspect the saved stage ID.");
+            var download = Path.Combine(temporary, "download-" + stageIds.Count);
+            Directory.CreateDirectory(download);
+            await Npm(download, ["stage", "download", id], token);
+            var archives = Directory.GetFiles(download, "*.tgz");
+            if (archives.Length != 1 || Integrity(archives[0]) != archive.integrity)
+                throw new CakeException($"Downloaded stage of {archive.name} differs from the tested archive; inspect the saved stage ID.");
+        }
+        Receipt("awaiting-2fa-approval");
+        foreach (var archive in manifest.packages)
+            Console.WriteLine($"Stage {stageIds[archive.name]} verified: {archive.name}@{manifest.version}.");
+        Console.WriteLine("Owner approval of every listed stage is required on npm; approve Core before IPC.");
+    }
+
+    /// <summary>Whether the public registry knows the package at all; unauthenticated.</summary>
+    private async Task<bool> Published(string name)
+    {
+        var status = await context.Run("curl", "--disable", "--silent", "--show-error", "--output", Path.Combine(temporary, "registry-package.json"),
+            "--write-out", "%{http_code}", Registry + name.Replace("/", "%2f"));
+        return status switch { "200" => true, "404" => false, _ => throw new CakeException($"Registry lookup of {name} failed.") };
     }
 
     private async Task VerifyRegistry()
     {
-        using var version = JsonDocument.Parse(await Npm(context.Root, ["view", $"{manifest.name}@{manifest.version}", "version", "dist.integrity", "--json"]));
-        using var latest = JsonDocument.Parse(await Npm(context.Root, ["view", manifest.name, "dist-tags.latest", "--json"]));
-        if (manifest.version == "0.0.0-stage" || version.RootElement.GetProperty("version").GetString() != manifest.version
-            || version.RootElement.GetProperty("dist.integrity").GetString() != manifest.integrity || latest.RootElement.GetString() != manifest.version)
-            throw new CakeException("Registry version, latest tag or integrity differs from the manifest.");
+        if (manifest.version == "0.0.0-stage") throw new CakeException("The stage placeholder is not a release.");
+        foreach (var archive in manifest.packages)
+        {
+            using var version = JsonDocument.Parse(await Npm(context.Root, ["view", $"{archive.name}@{manifest.version}", "version", "dist.integrity", "--json"]));
+            using var latest = JsonDocument.Parse(await Npm(context.Root, ["view", archive.name, "dist-tags.latest", "--json"]));
+            if (version.RootElement.GetProperty("version").GetString() != manifest.version
+                || version.RootElement.GetProperty("dist.integrity").GetString() != archive.integrity || latest.RootElement.GetString() != manifest.version)
+                throw new CakeException($"Registry version, latest tag or integrity of {archive.name} differs from the manifest.");
+        }
         await Npm(context.Root, ["run", "test:registry", "--", manifest.version]);
         var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
         if (string.IsNullOrWhiteSpace(token)) throw new CakeException("GitHub Release creation requires GITHUB_TOKEN.");
@@ -98,7 +130,7 @@ public sealed class ReleaseFlow(BuildContext context) : IDisposable
         if (status == "404")
         {
             var body = Path.Combine(temporary, "github-release.json");
-            File.WriteAllText(body, JsonSerializer.Serialize(new { tag_name = tag, target_commitish = manifest.commit, name = tag, body = $"{manifest.name}@{manifest.version}\nIntegrity: {manifest.integrity}" }));
+            File.WriteAllText(body, JsonSerializer.Serialize(new { tag_name = tag, target_commitish = manifest.commit, name = tag, body = string.Join("\n", manifest.packages.Select(archive => $"{archive.name}@{manifest.version}\nIntegrity: {archive.integrity}")) }));
             status = await Curl("--request", "POST", "--header", "Content-Type: application/json", "--data-binary", "@" + body, repository + "/releases");
             if (status != "201") throw new CakeException("GitHub Release creation failed; inspect the release before retrying.");
         }
@@ -107,7 +139,7 @@ public sealed class ReleaseFlow(BuildContext context) : IDisposable
         using var release = JsonDocument.Parse(File.ReadAllText(response));
         var id = release.RootElement.GetProperty("id").GetInt64();
         var assets = release.RootElement.GetProperty("assets").EnumerateArray().ToDictionary(asset => asset.GetProperty("name").GetString()!);
-        foreach (var file in new[] { Archive, Path.Combine(context.ReleaseDirectory, "release-manifest.json") })
+        foreach (var file in manifest.packages.Select(Archive).Append(Path.Combine(context.ReleaseDirectory, "release-manifest.json")))
         {
             if (assets.TryGetValue(Path.GetFileName(file), out var existing))
             {
@@ -131,8 +163,10 @@ public sealed class ReleaseFlow(BuildContext context) : IDisposable
         return context.RunAt(directory, "npm", ["--registry", Registry, .. arguments], environment);
     }
 
-    private void Receipt(string status, string? stageId = null) => File.WriteAllText(Path.Combine(context.ReleaseDirectory, "release.json"),
-        JsonSerializer.Serialize(new { status, stageId, revision = manifest.commit, manifest.name, manifest.version, manifest.integrity }, json) + "\n");
+    /// <summary>Saved after every remote step: each staged package keeps its stage ID even on failure.</summary>
+    private void Receipt(string status) => File.WriteAllText(Path.Combine(context.ReleaseDirectory, "release.json"),
+        JsonSerializer.Serialize(new { status, revision = manifest.commit, manifest.version,
+            packages = manifest.packages.Select(archive => new { archive.name, archive.integrity, stageId = stageIds.GetValueOrDefault(archive.name) }) }, json) + "\n");
     private static string Integrity(string path) => "sha512-" + Convert.ToBase64String(SHA512.HashData(File.ReadAllBytes(path)));
     public void Dispose() { if (Directory.Exists(temporary)) Directory.Delete(temporary, true); }
 }

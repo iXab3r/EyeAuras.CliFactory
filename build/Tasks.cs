@@ -29,10 +29,14 @@ public sealed class SetVersionTask : AsyncFrostingTask<BuildContext>
         foreach (var path in files)
         {
             var json = JsonNode.Parse(File.ReadAllText(path))!;
-            if (json["name"]!.GetValue<string>() == BuildContext.PackageName) json["version"] = version;
-            if (json["dependencies"] is JsonObject dependencies && dependencies.ContainsKey(BuildContext.PackageName))
-                dependencies[BuildContext.PackageName] = version;
-            File.WriteAllText(path, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+            var released = BuildContext.Packages.Select(package => package.Name).ToHashSet();
+            if (released.Contains(json["name"]!.GetValue<string>())) json["version"] = version;
+            // Exact pins keep IPC on the Core released beside it, and the examples on both.
+            if (json["dependencies"] is JsonObject dependencies)
+                foreach (var name in released.Where(dependencies.ContainsKey)) dependencies[name] = version;
+            // Package files are not HTML: keep "&&" and "+" readable instead of & and +.
+            File.WriteAllText(path, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n");
         }
         await context.Run("npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund");
         context.CheckVersions();
@@ -61,17 +65,21 @@ public sealed class PackTask : AsyncFrostingTask<BuildContext>
     public override async Task RunAsync(BuildContext context)
     {
         Directory.CreateDirectory(context.ReleaseDirectory);
-        using var packed = JsonDocument.Parse(await context.Run("npm", "pack", "--json", "--ignore-scripts", "--pack-destination", context.ReleaseDirectory, "--workspace", BuildContext.PackageName));
-        var package = packed.RootElement[0];
-        if (package.GetProperty("version").GetString() != context.RequireVersion()) throw new CakeException("Packed version differs from release version.");
-        var manifest = new {
-            name = package.GetProperty("name").GetString(), version = context.RequireVersion(),
-            commit = await context.Run("git", "rev-parse", "HEAD"),
-            file = package.GetProperty("filename").GetString(), shasum = package.GetProperty("shasum").GetString(),
-            integrity = package.GetProperty("integrity").GetString(),
-        };
+        var version = context.RequireVersion();
+        using var packed = JsonDocument.Parse(await context.Run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", context.ReleaseDirectory,
+            .. BuildContext.Packages.SelectMany(package => new[] { "--workspace", package.Name })]));
+        var archives = BuildContext.Packages.Select(release =>
+        {
+            var package = packed.RootElement.EnumerateArray().Single(item => item.GetProperty("name").GetString() == release.Name);
+            if (package.GetProperty("version").GetString() != version) throw new CakeException("Packed version differs from release version.");
+            return new ReleaseArchive(release.Name, package.GetProperty("filename").GetString()!,
+                package.GetProperty("shasum").GetString()!, package.GetProperty("integrity").GetString()!);
+        }).ToArray();
+        var manifest = new ReleaseManifest(version, await context.Run("git", "rev-parse", "HEAD"), archives);
         File.WriteAllText(Path.Combine(context.ReleaseDirectory, "release-manifest.json"),
             JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }) + "\n");
-        Console.WriteLine(await context.Run("npm", "run", "test:packages", "--", "--tarball", Path.Combine(context.ReleaseDirectory, manifest.file!)));
+        // The installed-package check installs both exact archives together.
+        Console.WriteLine(await context.Run("npm", "run", "test:packages", "--", "--tarball", Path.Combine(context.ReleaseDirectory, archives[0].file),
+            "--ipc-tarball", Path.Combine(context.ReleaseDirectory, archives[1].file)));
     }
 }

@@ -822,5 +822,6 @@ await writePackageBuildManifest(packageRoot);
 Include `.cli-package-build.json` and explicit runtime/resource paths in package.json `files`.
 Prepare before packing; no consumer copy of the Factory build helper is needed.
 See [package-scoped build compatibility](runtime-modules.md#build-compatibility) for the supported
-inputs and dependency immutability boundary. Until an IPC registry release, install its prepared
-tarball alongside the external CLI tarball; this preparation does not publish either package.
+inputs and dependency immutability boundary. Depend on the published `@eyeauras/cli-factory-ipc`
+and `@eyeauras/cli-factory` at the same exact version; IPC pins that Core. Preparing the external
+CLI's manifest does not publish it.

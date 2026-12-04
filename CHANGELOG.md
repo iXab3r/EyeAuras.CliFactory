@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.7.2
+
+### Added
+
+- `@eyeauras/cli-factory-ipc` is published to npm for the first time, released together with Core
+  at the same version and pinning that exact Core
+  ([#111](https://github.com/iXab3r/EyeAuras.CliFactory/issues/111), owner decision). External
+  consumers depend on both published packages instead of prepared tarballs. The release driver
+  packs, stages, download-verifies and registry-verifies both archives; the owner approves both
+  npm stages with 2FA, Core first.
+
+### Fixed
 
 - Optional IPC no longer rehashes the package and its installed dependencies on every hosted
   invocation ([#109](https://github.com/iXab3r/EyeAuras.CliFactory/issues/109)). Clients read
@@ -10,6 +21,10 @@
   owner starts. Dependencies are identified by package.json plus their installed folder's identity,
   so any reinstall changes identity in project and global installs. Patching installed dependency
   files in place is not detected, and separate installed copies no longer share an identity.
+- `SetVersion` writes package.json without escaping `&&` and `+` as `&` and `+`.
+
+## 0.7.1
+
 - Core 0.7.1 preserves quiet exit 141 at observed stdout EPIPE boundaries across CLI and RPC,
   while retaining command/cleanup failures and disposing resources.
 - Factory releases Core through verified npm stages and owner approval. TeamCity and YouTrack

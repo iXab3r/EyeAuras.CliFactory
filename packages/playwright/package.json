@@ -5,14 +5,18 @@
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
-  "cliFactory": {"runtimeInputs": ["playwright-core/lib/coreBundle"]},
+  "cliFactory": {
+    "runtimeInputs": [
+      "playwright-core/lib/coreBundle"
+    ]
+  },
   "scripts": {
     "postinstall": "node scripts/patch-process-launcher.mjs",
     "build": "node scripts/patch-process-launcher.mjs && tsc --project tsconfig.json",
     "test:compiled": "node --test dist/tests/*.test.js"
   },
   "dependencies": {
-    "@eyeauras/cli-factory": "0.7.1",
+    "@eyeauras/cli-factory": "0.7.2",
     "playwright": "1.62.1"
   }
 }

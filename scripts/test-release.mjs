@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 // WHAT: Exercise the supported Cake release targets with a local repository and stubbed npm.
-// HOW: Supply one archive, stage/download it, retain evidence, then verify the registry/release.
+// HOW: Supply the Core and IPC archives, stage/download both, retain evidence, then verify the registry/release.
+// IPC is a first publication (absent from the registry), so no stage list is requested for it.
 test("Cake release targets preserve archive evidence and require owner approval", { timeout: 180_000 }, async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const temp = await mkdtemp(join(tmpdir(), "factory-release-test-"));
@@ -30,21 +31,26 @@ test("Cake release targets preserve archive evidence and require owner approval"
     return result.stdout.trim();
   }
   try {
-    for (const path of [bins, join(temp, "nuget"), join(fixture, "build"), join(fixture, "packages/core"), join(fixture, "output", "release")]) await mkdir(path, { recursive: true });
+    for (const path of [bins, join(temp, "nuget"), join(fixture, "build"), join(fixture, "packages/core"), join(fixture, "packages/ipc"), join(fixture, "output", "release")]) await mkdir(path, { recursive: true });
     for (const file of await readdir(join(root, "build"))) if (/\.(cs|csproj)$/.test(file)) await copyFile(join(root, "build", file), join(fixture, "build", file));
     await writeFile(join(fixture, ".gitignore"), "build/bin/\nbuild/obj/\noutput/\n");
     await writeFile(join(fixture, "packages/core/package.json"), JSON.stringify({ name: "@eyeauras/cli-factory", version: "0.1.0" }));
-    await writeFile(join(fixture, "package-lock.json"), JSON.stringify({ version: "0.1.0", packages: { "packages/core": { version: "0.1.0" } } }));
+    const ipcPackage = { name: "@eyeauras/cli-factory-ipc", version: "0.1.0", dependencies: { "@eyeauras/cli-factory": "0.1.0" } };
+    await writeFile(join(fixture, "packages/ipc/package.json"), JSON.stringify(ipcPackage));
+    await writeFile(join(fixture, "package-lock.json"), JSON.stringify({ version: "0.1.0", packages: { "packages/core": { version: "0.1.0" },
+      "packages/ipc": { version: "0.1.0", dependencies: { "@eyeauras/cli-factory": "0.1.0" } } } }));
     run("git", ["init", "--initial-branch=main"]);
     run("git", ["add", "."]);
     run("git", ["-c", "user.name=Synthetic Builder", "-c", "user.email=builder@example.invalid", "commit", "-m", "Synthetic release fixture"]);
     run("git", ["remote", "add", "origin", "."]);
     env.RELEASE_REVISION = run("git", ["rev-parse", "HEAD"]);
-    const bytes = Buffer.from("synthetic tested archive\n");
-    const manifest = { name: "@eyeauras/cli-factory", version: "0.1.0", commit: env.RELEASE_REVISION, file: "synthetic.tgz", shasum: createHash("sha1").update(bytes).digest("hex"), integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64") };
+    const archive = (name, file) => { const bytes = Buffer.from(`synthetic tested archive of ${name}\n`);
+      return { bytes, entry: { name, file, shasum: createHash("sha1").update(bytes).digest("hex"), integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64") } }; };
+    const archives = [archive("@eyeauras/cli-factory", "synthetic-core.tgz"), archive("@eyeauras/cli-factory-ipc", "synthetic-ipc.tgz")];
+    const manifest = { version: "0.1.0", commit: env.RELEASE_REVISION, packages: archives.map(item => item.entry) };
     env.STUB_MANIFEST = join(fixture, "output", "release", "release-manifest.json");
     await writeFile(env.STUB_MANIFEST, JSON.stringify(manifest));
-    await writeFile(join(fixture, "output", "release", manifest.file), bytes);
+    for (const item of archives) await writeFile(join(fixture, "output", "release", item.entry.file), item.bytes);
     const stub = join(bins, "stub.mjs");
     await writeFile(stub, `import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -55,6 +61,9 @@ assert.equal(process.env.SSH_CONNECTION_STRING, undefined);
 if (tool === 'npm') assert.deepEqual(invocation.slice(0, 2), ['--registry', 'https://registry.npmjs.org/']);
 const manifestPath = ${JSON.stringify(env.STUB_MANIFEST)};
 const m = JSON.parse(fs.readFileSync(manifestPath));
+const byFile = file => m.packages.find(item => item.file === path.basename(file));
+const byName = name => m.packages.find(item => item.name === name);
+const stageId = name => name.endsWith('-ipc') ? '66666666-7777-4888-8999-aaaaaaaaaaaa' : '11111111-2222-4333-8444-555555555555';
 assert.equal(process.env.SSH_CONNECTION_STRING, undefined);
 assert.equal(process.env.NODE_AUTH_TOKEN, undefined);
 assert.equal(process.env.GITHUB_TOKEN, undefined);
@@ -67,21 +76,31 @@ if (tool === 'npm') {
   assert.ok(!process.env.NPM_CONFIG_USERCONFIG.startsWith(path.dirname(manifestPath)));
 }
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({tool, args, userconfig: process.env.NPM_CONFIG_USERCONFIG}) + '\\n');
-if (tool === 'npm' && args[0] === 'publish') { assert.ok(args.includes('--dry-run')); console.log('{}'); }
-else if (tool === 'npm' && args[0] === 'stage' && args[1] === 'list') console.log(JSON.stringify(fs.existsSync(path.join(path.dirname(manifestPath), 'existing-stage')) ? [{version:m.version}] : []));
-else if (tool === 'npm' && args[0] === 'stage' && args[1] === 'publish') console.log(JSON.stringify({[m.name]: {...m, stageId: '11111111-2222-4333-8444-555555555555'}}));
+if (tool === 'npm' && args[0] === 'publish') { assert.ok(args.includes('--dry-run')); assert.ok(byFile(args[1])); console.log('{}'); }
+else if (tool === 'npm' && args[0] === 'stage' && args[1] === 'list') {
+  // A package absent from the registry cannot have a stage; the driver must not ask.
+  assert.equal(args[2], '@eyeauras/cli-factory');
+  console.log(JSON.stringify(fs.existsSync(path.join(path.dirname(manifestPath), 'existing-stage')) ? [{version:m.version}] : []));
+}
+else if (tool === 'npm' && args[0] === 'stage' && args[1] === 'publish') { const p = byFile(args[2]); console.log(JSON.stringify({[p.name]: {...p, version: m.version, stageId: stageId(p.name)}})); }
 else if (tool === 'npm' && args[0] === 'stage' && args[1] === 'download') {
   const receipt = JSON.parse(fs.readFileSync(path.join(path.dirname(manifestPath), 'release.json')));
   assert.equal(receipt.status, 'staged-unverified');
-  assert.equal(receipt.stageId, args[2]);
+  const staged = receipt.packages.find(item => item.stageId === args[2]);
+  assert.ok(staged, 'the receipt names the stage before its bytes are downloaded');
   if (fs.existsSync(path.join(path.dirname(manifestPath), 'corrupt-download'))) fs.writeFileSync('downloaded.tgz','synthetic wrong bytes');
-  else fs.copyFileSync(path.join(path.dirname(manifestPath), m.file), 'downloaded.tgz');
+  else fs.copyFileSync(path.join(path.dirname(manifestPath), byName(staged.name).file), 'downloaded.tgz');
 }
 else if (tool === 'npm' && ['ci','test'].includes(args[0])) {}
 else if (tool === 'npm' && args[0] === 'run' && args[1] === 'browser:install') {}
 else if (tool === 'npm' && args[0] === 'run' && args[1] === 'test:packages') {}
-else if (tool === 'npm' && args[0] === 'view') console.log(JSON.stringify(args[1].endsWith('@0.1.0') ? {version: m.version, 'dist.integrity': m.integrity} : m.version));
+else if (tool === 'npm' && args[0] === 'view') console.log(JSON.stringify(args[1].endsWith('@0.1.0') ? {version: m.version, 'dist.integrity': byName(args[1].slice(0, -'@0.1.0'.length)).integrity} : m.version));
 else if (tool === 'npm' && args[0] === 'run' && args[1] === 'test:registry') assert.deepEqual(args, ['run', 'test:registry', '--', m.version]);
+else if (tool === 'curl' && args.at(-1).startsWith('https://registry.npmjs.org/')) {
+  // Unauthenticated existence lookup: Core exists, IPC is a first publication.
+  assert.ok(!args.includes('--header'));
+  process.stdout.write(args.at(-1).endsWith('%2fcli-factory') ? '200' : '404');
+}
 else if (tool === 'curl') {
   const output = args[args.indexOf('--output') + 1];
   const headers = fs.readFileSync(args[args.indexOf('--header') + 1].slice(1), 'utf8');
@@ -122,8 +141,8 @@ else if (tool === 'curl') {
       const receipt = JSON.parse(await readFile(join(fixture, "output", "release", "release.json"), "utf8"));
       assert.equal(receipt.status, status);
       assert.equal(receipt.revision, manifest.commit);
-      assert.equal(receipt.integrity, manifest.integrity);
-      if (target === "Stage") assert.equal(receipt.stageId, "11111111-2222-4333-8444-555555555555");
+      assert.deepEqual(receipt.packages.map(item => [item.name, item.integrity]), manifest.packages.map(item => [item.name, item.integrity]));
+      if (target === "Stage") assert.deepEqual(receipt.packages.map(item => item.stageId), ["11111111-2222-4333-8444-555555555555", "66666666-7777-4888-8999-aaaaaaaaaaaa"]);
     }
     const receiptPath = join(fixture, "output", "release", "release.json");
     const rejectTarget = (target, extra = []) => {
@@ -140,6 +159,16 @@ else if (tool === 'curl') {
     await writeFile(join(fixture, "untracked-marker"), "synthetic dirty source");
     rejectTarget("Stage");
     await rm(join(fixture, "untracked-marker"));
+    // IPC must pin the exact Core version released beside it.
+    await writeFile(join(fixture, "packages/ipc/package.json"), JSON.stringify({ ...ipcPackage, dependencies: { "@eyeauras/cli-factory": "0.0.9" } }));
+    rejectTarget("DryRun", ["--dry-run"]);
+    await writeFile(join(fixture, "packages/ipc/package.json"), JSON.stringify(ipcPackage));
+    // Evidence must cover exactly the release set, Core first.
+    await writeFile(env.STUB_MANIFEST, JSON.stringify({ ...manifest, packages: [...manifest.packages].reverse() }));
+    rejectTarget("DryRun", ["--dry-run"]);
+    await writeFile(env.STUB_MANIFEST, JSON.stringify({ ...manifest, packages: manifest.packages.slice(0, 1) }));
+    rejectTarget("DryRun", ["--dry-run"]);
+    await writeFile(env.STUB_MANIFEST, JSON.stringify(manifest));
     assert.equal(await readFile(log, "utf8"), previousCalls);
     const existingMarker = join(fixture, "output", "release", "existing-stage");
     await writeFile(existingMarker, "synthetic existing stage");
@@ -151,10 +180,13 @@ else if (tool === 'curl') {
     await rm(corruptMarker);
     const failedReceipt = JSON.parse(await readFile(receiptPath, "utf8"));
     assert.equal(failedReceipt.status, "staged-unverified");
-    assert.equal(failedReceipt.stageId, "11111111-2222-4333-8444-555555555555");
+    // The corrupt Core download stops before IPC is staged; Core keeps its stage ID.
+    assert.deepEqual(failedReceipt.packages.map(item => item.stageId), ["11111111-2222-4333-8444-555555555555", null]);
     const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
     assert.ok(calls.some(call => call.args.slice(0, 2).join(" ") === "stage download"));
-    assert.equal(calls.filter(call => call.args.slice(0, 2).join(" ") === "stage publish").length, 2);
+    // Stage: Core and IPC; the corrupt run: Core only; the existing-stage run: none.
+    assert.equal(calls.filter(call => call.args.slice(0, 2).join(" ") === "stage publish").length, 3);
+    assert.equal(calls.filter(call => call.tool === "npm" && call.args[0] === "publish").length, 4, "DryRun and Release dry-run both archives");
     for (const call of calls) {
       if (call.tool === "npm" && call.args[0] === "publish") assert.ok(call.args.includes("--dry-run"));
       if (call.userconfig) await assert.rejects(readFile(call.userconfig));

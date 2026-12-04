@@ -69,7 +69,9 @@ npm dependencies, but never contacts a service. It checks actual archives and
 installs them into a temporary global prefix outside the repository, then exercises npm's
 real command links/shims with help, version and persistent RPC. JSON profile listing uses
 the installed integration exports and Core's temporary fixture. It never accesses real
-profiles or credentials. See [npm release](npm-release.md) for the exact release set and gates.
+profiles or credentials. Core and IPC archives are installed together; the IPC check runs one
+hosted owner from a prepared synthetic package. See [npm release](npm-release.md) for the exact
+release set and gates.
 
 ## Local profile-backed integration proof
 
