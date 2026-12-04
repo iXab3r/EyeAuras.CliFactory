@@ -4,10 +4,12 @@
 
 - Optional IPC no longer rehashes the package and its installed dependencies on every hosted
   invocation ([#109](https://github.com/iXab3r/EyeAuras.CliFactory/issues/109)). Clients read
-  only build manifests and dependency package.json files; a starting host verifies deployed bytes
-  once and refuses to start on a stale build. A running owner keeps serving the build it verified;
-  in-place edits without a new manifest are refused when the next owner starts. Dependencies are
-  identified by package.json and resolution edges, not by their installed file bytes.
+  only build manifests, dependency package.json files and npm's hidden lockfile; a starting host
+  verifies the package bytes once and refuses to start on a stale build. A running owner keeps
+  serving the build it verified; in-place edits without a new manifest are refused when the next
+  owner starts. npm-installed dependencies are identified by package.json plus the lockfile's
+  version, resolved source and integrity. Other dependencies are identified by their deployed bytes.
+  Patching installed dependency files after install is not detected.
 - Core 0.7.1 preserves quiet exit 141 at observed stdout EPIPE boundaries across CLI and RPC,
   while retaining command/cleanup failures and disposing resources.
 - Factory releases Core through verified npm stages and owner approval. TeamCity and YouTrack

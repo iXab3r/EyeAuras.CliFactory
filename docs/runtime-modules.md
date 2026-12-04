@@ -140,21 +140,35 @@ manifest validation takes precedence over a parent workspace marker; a stale pac
 when a host starts.
 
 Runtime compatibility includes the package artifact digest, Node version/platform/architecture and
-the resolved installed dependency graph: each dependency's package.json bytes and its resolution
-edges. Installing, upgrading or re-resolving a dependency replaces its package.json; editing
-installed dependency files in place is outside the supported contract and is not detected.
+the resolved installed dependency graph with its resolution edges. Each dependency contributes its
+package.json bytes plus either npm's install record or its deployed bytes:
+
+- When the install root's hidden lockfile (`node_modules/.package-lock.json`) has a non-link entry
+  for the package with a tarball `integrity` and the installed version, the record's version,
+  `resolved` source and integrity identify it. Reinstalling from a different tarball (a new
+  prepared build of the same version, a `file:` tarball, another registry artifact) changes the
+  integrity, so it changes identity even when package.json is byte-identical.
+- Otherwise (no hidden lockfile, as with other package managers or copied trees; a git or
+  directory source without integrity; a link or workspace; a record whose version disagrees with
+  the installed manifest; an unreadable lockfile) every deployed file of that package, excluding
+  nested node_modules and .git, is hashed. This is the slow path and is limited to those packages.
+
+Patching installed dependency files after npm wrote its record (for example patch-package or a
+manual edit) does not change the integrity and is not detected; reinstall to change identity.
 Required peers and installed optional peers/platform dependencies participate. Relative deployed
 package locations and dependency-name resolution edges preserve distinct resolution contexts;
 relocating the complete installation preserves identity, while a changed hoisting layout may
 conservatively require stopping the owner. Absolute author/install paths are not stored. Resolution uses standard npm package
-lookup, including ESM-only dependencies. Dependencies are assumed immutable after installation;
+lookup, including ESM-only dependencies. Native realpath is used, with the JavaScript resolver as a
+fallback on volumes that reject it. Dependencies are assumed immutable after installation;
 custom loaders and bundlers are unsupported. This is
 build compatibility, not a tamper-proof signature. Stable applicationId still selects the owner;
 a changed build cannot create a parallel owner, and status/stop do not require a valid manifest.
 
-A client never hashes deployed bytes. Each invocation reads only the build manifest and, for an
-external package, the package.json of each resolved dependency, so its cost does not grow with
-package size. The client sends that identity; a host answers only when its own identity is equal.
+A client never hashes the package artifact. For an npm-installed external package each invocation
+reads only the build manifest, the package.json of each resolved dependency and one hidden
+lockfile per install root, so its cost does not grow with package size. Only dependencies without
+a usable lockfile record are hashed by bytes. The client sends that identity; a host answers only when its own identity is equal.
 A starting host computes the same identity with `verify`, rehashing the package artifact (or the
 workspace fingerprint) once, and exits with the sanitized build startup failure when the manifest
 is stale. Every owner therefore runs bytes verified against the manifest its clients name. A running
