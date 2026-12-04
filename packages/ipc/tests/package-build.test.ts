@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, writeFile, readFile, rm, rename } from 'node:fs/promises';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -24,12 +24,6 @@ async function withDependency(root: string, extra: Record<string, unknown> = {})
   await writeFile(join(path, 'lib/index.js'), 'module.exports = 1;');
   return path;
 }
-/** npm's hidden lockfile for the install root; synthetic integrity values only. */
-async function writeHiddenLock(root: string, packages: Record<string, Record<string, unknown>>) {
-  await writeFile(join(root, 'node_modules/.package-lock.json'), JSON.stringify({name:'synthetic-cli',lockfileVersion:3,requires:true,packages}));
-}
-const npmEntry = (integrity: string, version = '1.0.0') =>
-  ({'node_modules/dependency': {version, resolved:'https://registry.example.invalid/dependency/-/dependency-1.0.0.tgz', integrity}});
 /** Records every path the synchronous and promise fs APIs open or list while `action` runs. */
 async function recordReads<T>(action: () => Promise<T>): Promise<{result: T; paths: string[]}> {
   const paths: string[] = [];
@@ -47,54 +41,85 @@ async function recordReads<T>(action: () => Promise<T>): Promise<{result: T; pat
     syncBuiltinESMExports();
   }
 }
+/** Recreates an installed folder with the same bytes, as an npm reinstall does. */
+async function reinstall(path: string, code: string) {
+  const pkg = await readFile(join(path, 'package.json'));
+  await rm(path, {recursive:true});
+  await mkdir(join(path, 'lib'), {recursive:true});
+  await writeFile(join(path, 'package.json'), pkg);
+  await writeFile(join(path, 'lib/index.js'), code);
+}
+/** Global-style install: <prefix>/node_modules/@scope/cli with its own node_modules and no hidden lockfile. */
+async function globalInstall(t: {after: (f: () => Promise<void>) => void}) {
+  const prefix = await mkdtemp(join(tmpdir(), 'external-package-global-'));
+  t.after(() => rm(prefix, {recursive:true, force:true}));
+  const root = join(prefix, 'node_modules/@synthetic/cli');
+  await mkdir(join(root, 'dist'), {recursive:true});
+  await writeFile(join(root, 'package.json'), JSON.stringify({name:'@synthetic/cli',version:'1.0.0',files:['dist','.cli-package-build.json'],dependencies:{dependency:'1.0.0'}}));
+  await writeFile(join(root, 'dist/bin.js'), 'export const answer=42;');
+  const path = join(root, 'node_modules/dependency');
+  await mkdir(join(path, 'lib'), {recursive:true});
+  await writeFile(join(path, 'package.json'), JSON.stringify({name:'dependency',version:'1.0.0',main:'lib/index.js'}));
+  await writeFile(join(path, 'lib/index.js'), 'module.exports = 1;');
+  await writePackageBuildManifest(root);
+  return {root, path, entry: join(root, 'dist/bin.js')};
+}
+const onlyManifests = (paths: string[]) => {
+  const read = paths.map(path => path.replaceAll('\\', '/'));
+  for (const path of read) assert.match(path, /\/(?:package\.json|\.cli-package-build\.json)$/, path);
+  assert.ok(!read.some(path => /\/(?:dist|lib)\/|SKILL/.test(path)), read.join('\n'));
+};
 
-test('an npm-installed invocation reads only manifests and the hidden lockfile, never artifact or dependency files', async t => {
+test('an invocation reads only manifests, never artifact or dependency files', async t => {
   const root = await fixture(t);
   await withDependency(root);
-  await writeHiddenLock(root, npmEntry('sha512-synthetic-one'));
   await writePackageBuildManifest(root);
   const expected = await readPackageBuildManifest(join(root, 'dist/bin.js'), {verify: true});
   const {result, paths} = await recordReads(() => readPackageBuildManifest(join(root, 'dist/bin.js')));
   assert.equal(result, expected);
-  const read = paths.map(path => path.replaceAll('\\', '/').slice(path.indexOf('external-package-')));
   const verified = await recordReads(() => readPackageBuildManifest(join(root, 'dist/bin.js'), {verify: true}));
   assert.ok(verified.paths.some(path => /bin.js$/.test(path)), 'the recorder observes artifact reads during verification');
-  for (const path of read) assert.match(path, /(?:\/package\.json|\/\.cli-package-build\.json|\/node_modules\/\.package-lock\.json)$/, path);
-  assert.ok(!read.some(path => /dist|SKILL|lib/.test(path)), read.join('\n'));
-  assert.equal(read.filter(path => path.endsWith('.package-lock.json')).length, 1, 'one lockfile read per install root');
+  onlyManifests(paths);
 });
-test('a reinstalled dependency with an unchanged package.json and new integrity changes identity', async t => {
+test('a global-style install without a hidden lockfile reads no dependency content and detects a reinstall', async t => {
+  const {path, entry} = await globalInstall(t);
+  const {result: before, paths} = await recordReads(() => readPackageBuildManifest(entry));
+  onlyManifests(paths);
+  assert.ok(paths.some(item => item.replaceAll('\\', '/').endsWith('node_modules/dependency/package.json')));
+  assert.equal(await readPackageBuildManifest(entry, {verify: true}), before);
+  // A new prepared tarball of the same version: identical package.json, recreated folder.
+  await reinstall(path, 'module.exports = 2;');
+  const after = await readPackageBuildManifest(entry);
+  assert.notEqual(after, before);
+  assert.equal(await readPackageBuildManifest(entry, {verify: true}), after, 'client and host agree');
+});
+test('a reinstalled dependency with an identical package.json changes identity in a project install', async t => {
   const root = await fixture(t);
   const path = await withDependency(root);
-  await writeHiddenLock(root, npmEntry('sha512-synthetic-one'));
   await writePackageBuildManifest(root);
   const before = await readPackageBuildManifest(join(root, 'dist/bin.js'));
-  // Same version and manifest bytes, different tarball: e.g. a new prepared or file: tarball.
-  await writeFile(join(path, 'lib/index.js'), 'module.exports = 2;');
-  await writeHiddenLock(root, npmEntry('sha512-synthetic-two'));
-  const after = await readPackageBuildManifest(join(root, 'dist/bin.js'));
-  assert.notEqual(after, before);
-  assert.equal(await readPackageBuildManifest(join(root, 'dist/bin.js'), {verify: true}), after);
-  await writeHiddenLock(root, {'node_modules/dependency': {...npmEntry('sha512-synthetic-two')['node_modules/dependency'], resolved:'file:../other.tgz'}});
-  assert.notEqual(await readPackageBuildManifest(join(root, 'dist/bin.js')), after, 'resolved source participates');
+  await reinstall(path, 'module.exports = 1;');
+  assert.notEqual(await readPackageBuildManifest(join(root, 'dist/bin.js')), before);
 });
-test('dependencies without a usable lockfile integrity are identified by their deployed bytes', async t => {
+test('dependency files patched in place after install keep the identity (documented contract)', async t => {
   const root = await fixture(t);
   const path = await withDependency(root);
   await writePackageBuildManifest(root);
-  const code = async (value: string) => { await writeFile(join(path, 'lib/index.js'), value); return readPackageBuildManifest(join(root, 'dist/bin.js')); };
-  // No hidden lockfile (other package managers, manual copies).
-  assert.notEqual(await code('module.exports = 2;'), await code('module.exports = 3;'));
-  // Entries without integrity (git/directory sources), links, and stale version records.
-  for (const entry of [{version:'1.0.0', resolved:'git+https://example.invalid/dependency.git#0000000'},
-    {version:'1.0.0', resolved:'../dependency', link:true, integrity:'sha512-synthetic-one'},
-    {version:'0.9.0', integrity:'sha512-synthetic-one'}]) {
-    await writeHiddenLock(root, {'node_modules/dependency': entry});
-    assert.notEqual(await code('module.exports = 4;'), await code('module.exports = 5;'), JSON.stringify(entry));
-  }
-  // A malformed lockfile is ignored rather than trusted.
-  await writeFile(join(root, 'node_modules/.package-lock.json'), '{interrupted');
-  assert.notEqual(await code('module.exports = 6;'), await code('module.exports = 7;'));
+  const before = await readPackageBuildManifest(join(root, 'dist/bin.js'));
+  await writeFile(join(path, 'lib/index.js'), 'module.exports = "patched";');
+  await writeFile(join(path, 'lib/added.js'), 'module.exports = "added";');
+  assert.equal(await readPackageBuildManifest(join(root, 'dist/bin.js')), before);
+  assert.equal(await readPackageBuildManifest(join(root, 'dist/bin.js'), {verify: true}), before);
+});
+test('moving a complete installation keeps identity; a separate copy is a distinct install', async t => {
+  const {root, entry} = await globalInstall(t);
+  const before = await readPackageBuildManifest(entry);
+  const moved = root + '-moved Ω';
+  await rename(root, moved);
+  assert.equal(await readPackageBuildManifest(join(moved, 'dist/bin.js')), before);
+  const copy = root + '-copy';
+  await cp(moved, copy, {recursive:true});
+  assert.notEqual(await readPackageBuildManifest(join(copy, 'dist/bin.js')), before);
 });
 test('the starting host detects changed artifact bytes; clients keep the manifest identity', async t => {
   const root = await fixture(t);
@@ -158,28 +183,19 @@ test('swapped dependency resolution contexts change identity',async t=>{
   for(const [name,v] of [['a','1'],['b','2']] as const){const path=join(root,'node_modules',name);await mkdir(join(path,'node_modules/c'),{recursive:true});await writeFile(join(path,'package.json'),JSON.stringify({name,version:'1.0.0',dependencies:{c:'*'}}));await writeFile(join(path,'node_modules/c/package.json'),JSON.stringify({name:'c',version:v}));await writeFile(join(path,'node_modules/c/index.js'),v);}
   await writePackageBuildManifest(root);const before=await readPackageBuildManifest(join(root,'dist/bin.js'));const a=join(root,'node_modules/a/node_modules/c'),b=join(root,'node_modules/b/node_modules/c');await rename(a,a+'-tmp');await rename(b,a);await rename(a+'-tmp',b);assert.notEqual(await readPackageBuildManifest(join(root,'dist/bin.js')),before);
 });
-test('identity algorithm: artifact digest, runtime, dependency manifests with lock or byte digests and edges',async t=>{
- const {createHash}=await import('node:crypto');const root=await fixture(t);
+test('identity algorithm: artifact digest, runtime, dependency manifest plus installed-folder identity and edges',async t=>{
+ const {createHash}=await import('node:crypto');const {realpath,lstat}=await import('node:fs/promises');const root=await fixture(t);
  const path=await withDependency(root);
  await writePackageBuildManifest(root);const manifest=JSON.parse(await readFile(join(root,'.cli-package-build.json'),'utf8'));
- const pkgBytes=await readFile(join(path,'package.json'));
- const identity=(dependency:string)=>{
-   const graph=[{path:'',digest:createHash('sha256').update(manifest.artifact).digest('hex'),dependencies:[['dependency','node_modules/dependency']]},{path:'node_modules/dependency',digest:dependency,dependencies:[]}];
-   return createHash('sha256').update(JSON.stringify([manifest.artifact,process.version,process.platform,process.arch,graph])).digest('hex');
- };
- // Without a lockfile entry: every deployed file, depth-first in name order.
- const content=createHash('sha256');
- for(const file of ['lib/index.js','package.json']){const bytes=await readFile(join(path,file));content.update(JSON.stringify([file,bytes.length])).update(bytes);}
- const bytesExpected=identity(createHash('sha256').update(pkgBytes).update(JSON.stringify(['content',content.digest('hex')])).digest('hex'));
- assert.equal(await readPackageBuildManifest(join(root,'dist/bin.js')),bytesExpected);
- assert.equal(await readPackageBuildManifest(join(root,'dist/bin.js'),{verify:true}),bytesExpected);
- // With npm's integrity record: manifest bytes plus version, resolved source and integrity.
- const entry=npmEntry('sha512-synthetic-one')['node_modules/dependency'];await writeHiddenLock(root,{'node_modules/dependency':entry});
- const lockExpected=identity(createHash('sha256').update(pkgBytes).update(JSON.stringify(['npm',entry.version,entry.resolved,entry.integrity])).digest('hex'));
- assert.equal(await readPackageBuildManifest(join(root,'dist/bin.js')),lockExpected);
+ const folder=await lstat(await realpath(path),{bigint:true});
+ const dependency=createHash('sha256').update(await readFile(join(path,'package.json'))).update(JSON.stringify([String(folder.dev),String(folder.ino),String(folder.birthtimeNs)])).digest('hex');
+ const graph=[{path:'',digest:createHash('sha256').update(manifest.artifact).digest('hex'),dependencies:[['dependency','node_modules/dependency']]},{path:'node_modules/dependency',digest:dependency,dependencies:[]}];
+ const expected=createHash('sha256').update(JSON.stringify([manifest.artifact,process.version,process.platform,process.arch,graph])).digest('hex');
+ assert.equal(await readPackageBuildManifest(join(root,'dist/bin.js')),expected);
+ assert.equal(await readPackageBuildManifest(join(root,'dist/bin.js'),{verify:true}),expected);
 });
 test('a volume that rejects native realpath falls back to the JS resolver with the same identity',async t=>{
- const root=await fixture(t);await withDependency(root);await writeHiddenLock(root,npmEntry('sha512-synthetic-one'));
+ const root=await fixture(t);await withDependency(root);
  await writePackageBuildManifest(root);const expected=await readPackageBuildManifest(join(root,'dist/bin.js'));
  const native=fs.realpathSync.native;let rejected=0;
  fs.realpathSync.native=((path:fs.PathLike)=>{rejected++;throw Object.assign(new Error('synthetic unsupported volume'),{code:'EISDIR',path});}) as typeof native;

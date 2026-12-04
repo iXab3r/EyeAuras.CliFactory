@@ -11,24 +11,14 @@ const realpath = (path: string) => {
   catch { return realpathSync(path); }
 };
 
-type LockEntry = { version?: unknown; resolved?: unknown; integrity?: unknown; link?: unknown };
-/** Every deployed file of an installed package, excluding nested node_modules and .git. */
-function contentHash(directory: string): string {
-  const hash = createHash("sha256");
-  const scan = (folder: string): void => {
-    for (const item of readdir(folder, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
-      if (["node_modules", ".git"].includes(item.name)) continue;
-      const file = join(folder, item.name);
-      if (item.isSymbolicLink()) throw new Error("Installed runtime inputs must not contain symlinks.");
-      if (item.isDirectory()) scan(file);
-      else if (item.isFile()) {
-        const bytes = readFile(file);
-        hash.update(JSON.stringify([relative(directory, file).replaceAll("\\", "/"), bytes.length])).update(bytes);
-      }
-    }
-  };
-  scan(directory);
-  return hash.digest("hex");
+/**
+ * Installed-folder identity: volume, file id and creation time from one stat. npm extracts an
+ * added, changed or reinstalled package into a newly created folder (the previous one is retired
+ * first), so this changes on every (re)install even when package.json bytes do not.
+ */
+function folderIdentity(directory: string): string[] {
+  const item = lstat(directory, { bigint: true });
+  return [String(item.dev), String(item.ino), String(item.birthtimeNs)];
 }
 const marker = ".cli-package-build.json";
 const readJson = (path: string) => JSON.parse(readFile(path, "utf8"));
@@ -100,7 +90,7 @@ export interface ReadBuildOptions {
 
 /**
  * Package build identity: prepared artifact digest, Node runtime and the resolved installed
- * dependency graph. For npm installs a client reads only manifests and the hidden lockfile, so
+ * dependency graph. A client reads only manifests and stats installed folders, so
  * an invocation does not grow with package size. A starting host also verifies the artifact bytes
  * and refuses to start when they are stale; clients only reach a host whose identity equals theirs.
  */
@@ -111,35 +101,13 @@ export async function readPackageBuildManifest(entry: string | URL, options: Rea
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
   if (manifest.version !== 1 || !/^[a-f0-9]{64}$/.test(manifest.artifact) || (options.verify && manifest.artifact !== artifactHash(root)))
     throw new Error("Hosted package artifact is missing or stale. Rebuild and reinstall the package; ipc-server status/stop remain available.");
-  // A dependency installed by npm is identified by its manifest plus the version, resolved source
-  // and tarball integrity that npm records in the install root's hidden lockfile
-  // (node_modules/.package-lock.json, read once per root). Any other dependency (no hidden
-  // lockfile, no integrity, a link/workspace, a git or directory source, or an entry whose version
-  // disagrees with the installed manifest) is identified by all of its deployed bytes instead.
-  // Identity is independent of install paths or a parent workspace.
+  // A dependency is identified by its package.json bytes and its installed-folder identity, in
+  // every layout (project, global or workspace install) and without reading its other files.
+  // A reinstall changes the folder identity even when package.json is byte-identical. Files
+  // patched in place after install (patch-package, manual edits, a linked workspace package's
+  // sources) keep the identity: stop the owner after such changes. The consumer artifact stays
+  // relocatable; distinct installed copies of the same dependencies get distinct identities.
   const graph = new Map<string, { path: string; digest: string; dependencies: [string, string][] }>();
-  const locks = new Map<string, Record<string, LockEntry> | undefined>();
-  const lockEntry = (directory: string): LockEntry | undefined => {
-    const at = /[\\/]node_modules[\\/]/.exec(directory)?.index;
-    if (at === undefined) return undefined;
-    const installRoot = directory.slice(0, at);
-    if (!locks.has(installRoot)) {
-      let packages: Record<string, LockEntry> | undefined;
-      try {
-        const lock = readJson(join(installRoot, "node_modules", ".package-lock.json"));
-        if (lock && typeof lock.packages === "object" && lock.packages) packages = lock.packages;
-      } catch { packages = undefined; } // Absent or unreadable: every package falls back to bytes.
-      locks.set(installRoot, packages);
-    }
-    return locks.get(installRoot)?.[directory.slice(at + 1).replaceAll("\\", "/")];
-  };
-  const dependencyDigest = (directory: string, bytes: Buffer, version: unknown): string => {
-    const entry = lockEntry(directory);
-    const hash = createHash("sha256").update(bytes);
-    if (entry && entry.link !== true && typeof entry.integrity === "string" && entry.integrity && entry.version === version)
-      return hash.update(JSON.stringify(["npm", entry.version, entry.resolved ?? null, entry.integrity])).digest("hex");
-    return hash.update(JSON.stringify(["content", contentHash(directory)])).digest("hex");
-  };
   // Hoisted packages share lookups: stat each node_modules folder and candidate only once.
   const folders = new Map<string, boolean>();
   const candidates = new Map<string, string | undefined>();
@@ -158,7 +126,7 @@ export async function readPackageBuildManifest(entry: string | URL, options: Rea
     const pkg = JSON.parse(bytes.toString("utf8"));
     const digest = directory === root
       ? createHash("sha256").update(manifest.artifact).digest("hex")
-      : dependencyDigest(directory, bytes, pkg.version);
+      : createHash("sha256").update(bytes).update(JSON.stringify(folderIdentity(directory))).digest("hex");
     const node = {path: relative(root, directory).replaceAll("\\", "/"), digest, dependencies: [] as [string,string][]};
     graph.set(directory,node); // Break cycles while retaining every resolution edge.
     const dependencyRoot = (name: string): string => {
