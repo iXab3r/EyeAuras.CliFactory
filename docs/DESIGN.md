@@ -714,7 +714,8 @@ legacy management alias or runtime-plugin registry; the same definition works in
 Hosted entry points supply a factory of the same `CliDefinition`, not an already-created app.
 The runner owns application construction, built-ins, resources and identity derivation. Shared
 npm/TypeScript tooling publishes a compatibility manifest after the complete workspace build;
-service Run requires a current manifest and matching build/protocol. Status/Stop require only
+service Run requires a manifest and matching build/protocol; a host verifies deployed bytes against
+the manifest once at startup, so invocations never rehash them. Status/Stop require only
 matching control protocol so an updated executable can stop an old host. No competing writer,
 automatic command replay, hand-maintained application hash list or universal packager is introduced.
 

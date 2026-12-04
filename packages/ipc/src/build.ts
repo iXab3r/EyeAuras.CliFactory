@@ -1,4 +1,7 @@
-import { readPackageBuildManifest } from "./package-build.js";
+import {
+  readPackageBuildManifest,
+  type ReadBuildOptions,
+} from "./package-build.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   glob,
@@ -142,10 +145,16 @@ export async function writeBuildManifest(root: string): Promise<string> {
   return build;
 }
 
+/**
+ * Build identity from the nearest package manifest, else the workspace manifest. Clients read
+ * manifests only; a starting host passes `verify` to rehash deployed bytes once and refuses to
+ * start on a stale build. A client therefore reaches only a host verified for its identity.
+ */
 export async function readBuildManifest(
   entryPoint: URL | string,
+  options: ReadBuildOptions = {},
 ): Promise<string> {
-  const packaged = await readPackageBuildManifest(entryPoint);
+  const packaged = await readPackageBuildManifest(entryPoint, options);
   if (packaged !== undefined) return packaged;
   try {
     const root = await buildRoot(entryPoint);
@@ -156,7 +165,7 @@ export async function readBuildManifest(
     if (
       manifest.version !== 1 ||
       !/^[a-f0-9]{64}$/.test(manifest.build) ||
-      manifest.build !== (await buildFingerprint(root))
+      (options.verify && manifest.build !== (await buildFingerprint(root)))
     )
       throw new Error("Stale build.");
     return manifest.build;

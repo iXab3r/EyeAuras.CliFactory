@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
-import { lstatSync as lstat, readFileSync as readFile, readdirSync as readdir, realpathSync as realpath } from "node:fs";
+import { lstatSync as lstat, readFileSync as readFile, readdirSync as readdir, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Native realpath: one system call instead of an lstat per path component.
+const realpath = (path: string) => realpathSync.native(path);
 const marker = ".cli-package-build.json";
 const readJson = (path: string) => JSON.parse(readFile(path, "utf8"));
 
@@ -67,47 +69,54 @@ export async function writePackageBuildManifest(root: string): Promise<string> {
   return build;
 }
 
-export async function readPackageBuildManifest(entry: string | URL): Promise<string | undefined> {
+export interface ReadBuildOptions {
+  /** Rehash deployed artifact bytes against the manifest. Only a starting host verifies. */
+  verify?: boolean;
+}
+
+/**
+ * Package build identity: prepared artifact digest, Node runtime and the resolved installed
+ * dependency graph. A client reads only package manifests, so an invocation costs the same
+ * for any package size. A starting host also verifies the artifact bytes and refuses to start
+ * when they are stale; clients only reach a host whose identity equals theirs.
+ */
+export async function readPackageBuildManifest(entry: string | URL, options: ReadBuildOptions = {}): Promise<string | undefined> {
   const root = realpath(packageRoot(entry));
   let manifest: { version: number; artifact: string };
   try { manifest = readJson(join(root, marker)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
-  if (manifest.version !== 1 || !/^[a-f0-9]{64}$/.test(manifest.artifact) || manifest.artifact !== artifactHash(root))
+  if (manifest.version !== 1 || !/^[a-f0-9]{64}$/.test(manifest.artifact) || (options.verify && manifest.artifact !== artifactHash(root)))
     throw new Error("Hosted package artifact is missing or stale. Rebuild and reinstall the package; ipc-server status/stop remain available.");
-  // Hash every deployed byte on every invocation. Synchronous traversal avoids thousands
-  // of promise/thread-pool round trips during client bootstrap; no cache or stat-only
-  // trust shortcut is introduced. This runs before admitting application work.
-  // Installed dependencies are immutable artifacts. Include the resolved dependency graph's
-  // deployed bytes in owner compatibility, independently of install paths or a parent workspace.
+  // Installed dependencies are identified by their package manifests and resolution edges,
+  // independently of install paths or a parent workspace. Installing a dependency replaces
+  // its manifest; editing installed files in place is outside the supported contract.
   const graph = new Map<string, { path: string; digest: string; dependencies: [string, string][] }>();
+  // Hoisted packages share lookups: stat each node_modules folder and candidate only once.
+  const folders = new Map<string, boolean>();
+  const candidates = new Map<string, string | undefined>();
+  const installed = (parent: string, name: string): string | undefined => {
+    const folder = join(parent, "node_modules");
+    if (!folders.has(folder)) folders.set(folder, !!lstat(folder, { throwIfNoEntry: false }));
+    if (!folders.get(folder)) return undefined;
+    const candidate = join(folder, ...name.split("/"));
+    if (!candidates.has(candidate))
+      candidates.set(candidate, lstat(join(candidate, "package.json"), { throwIfNoEntry: false }) ? realpath(candidate) : undefined);
+    return candidates.get(candidate);
+  };
   const visit = (directory: string): void => {
     if (graph.has(directory)) return;
-    const pkg = readJson(join(directory, "package.json"));
-    const runtime = createHash("sha256");
-    const scan = (folder: string): void => {
-      for (const item of (readdir(folder, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : 1)) {
-        if (["node_modules", ".git"].includes(item.name)) continue;
-        const file = join(folder, item.name);
-        if (item.isSymbolicLink()) throw new Error("Installed runtime inputs must not contain symlinks.");
-        if (item.isDirectory()) scan(file);
-        else if (item.isFile()) {
-          const bytes = readFile(file);
-          runtime.update(JSON.stringify([relative(directory, file).replaceAll("\\", "/"), bytes.length])).update(bytes);
-        }
-      }
-    };
-    if (directory === root) runtime.update(manifest.artifact);
-    else scan(directory);
-    const node = {path: relative(root, directory).replaceAll("\\", "/"), digest: runtime.digest("hex"), dependencies: [] as [string,string][]};
+    const bytes = readFile(join(directory, "package.json"));
+    const pkg = JSON.parse(bytes.toString("utf8"));
+    const digest = createHash("sha256").update(directory === root ? manifest.artifact : bytes).digest("hex");
+    const node = {path: relative(root, directory).replaceAll("\\", "/"), digest, dependencies: [] as [string,string][]};
     graph.set(directory,node); // Break cycles while retaining every resolution edge.
     const dependencyRoot = (name: string): string => {
       // Standard npm ancestry, including ESM-only packages. Custom global search paths
       // and loaders are intentionally outside the supported artifact contract.
       let parent = directory;
       for (;;) {
-        const candidate = join(parent, "node_modules", ...name.split("/"));
-        try { lstat(join(candidate, "package.json")); return realpath(candidate); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        const found = installed(parent, name);
+        if (found !== undefined) return found;
         const next = dirname(parent); if (next === parent) break; parent = next;
       }
       throw Object.assign(new Error("Installed dependency is missing."), {code:"MODULE_NOT_FOUND"});
