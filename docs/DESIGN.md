@@ -996,15 +996,16 @@ does not exist.
 
 ## Package boundaries
 
-The Factory npm release set is **@eyeauras/cli-factory**, licensed under MIT.
+The Factory npm release set is **@eyeauras/cli-factory** and **@eyeauras/cli-factory-ipc**, released
+together at one version (owner decision, [#111](https://github.com/iXab3r/EyeAuras.CliFactory/issues/111)),
+licensed under MIT. IPC pins the exact Core version it is released with.
 Independent product repositories own their npm packages, executable identities and releases.
 Exact Core dependencies keep their runtime independent of this source checkout.
 Optional IPC can also be prepared as an external package artifact using the package-scoped
-build contract in [runtime modules](runtime-modules.md#build-compatibility); publishing it is a
-separate release decision. Factory owns stable host identity, election, readiness, compatibility,
+build contract in [runtime modules](runtime-modules.md#build-compatibility). Factory owns stable host identity, election, readiness, compatibility,
 profiles and disposal; external products retain their domain state and queues.
 Runtime JavaScript/types are built before packing; consumers need no TypeScript compiler
-or repository checkout. Root, browser and example packages remain private; IPC has explicit public-package metadata.
+or repository checkout. Root, browser and example packages remain private; Core and IPC are public.
 Registry publication is separate from package preparation; the [release guide](npm-release.md)
 defines exact artifact verification, npm staging and owner approval before publication.
 

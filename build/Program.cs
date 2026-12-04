@@ -6,11 +6,16 @@ using Cake.Frosting;
 
 return new CakeHost().UseContext<BuildContext>().Run(args);
 
-/// <summary>Repository-local process and version context for the single public package.</summary>
+/// <summary>One npm package in the release set and its workspace directory.</summary>
+public sealed record ReleasePackage(string Name, string Directory);
+
+/// <summary>Repository-local process and version context for the public release set.</summary>
 public sealed class BuildContext(ICakeContext context) : FrostingContext(context)
 {
     public const string PackageName = "@eyeauras/cli-factory";
-    public const string PackageDirectory = "packages/core";
+    public const string IpcPackageName = "@eyeauras/cli-factory-ipc";
+    /// <summary>Released together at one version, Core first: IPC pins this exact Core version.</summary>
+    public static readonly ReleasePackage[] Packages = [new(PackageName, "packages/core"), new(IpcPackageName, "packages/ipc")];
     public string Root { get; } = FindRoot();
     public string ReleaseDirectory => Path.Combine(Root, "output", "release");
     public bool DryRun => Arguments.HasArgument("dry-run");
@@ -24,6 +29,16 @@ public sealed class BuildContext(ICakeContext context) : FrostingContext(context
     public Task<string> Run(string tool, params string[] arguments) => RunAt(Root, tool, arguments);
 
     public async Task<string> RunAt(string directory, string tool, string[] arguments, IReadOnlyDictionary<string, string>? credentials = null)
+        => (await Invoke(directory, tool, arguments, credentials, notFoundIsNull: false))!;
+
+    /// <summary>Like RunAt, but a failure that npm reports as E404 returns null; any other failure throws.</summary>
+    public Task<string?> RunAtOrNotFound(string directory, string tool, string[] arguments, IReadOnlyDictionary<string, string>? credentials = null)
+        => Invoke(directory, tool, arguments, credentials, notFoundIsNull: true);
+
+    /// <summary>Package dependency fields that can pin a released package.</summary>
+    public static readonly string[] DependencyKinds = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+
+    private async Task<string?> Invoke(string directory, string tool, string[] arguments, IReadOnlyDictionary<string, string>? credentials, bool notFoundIsNull)
     {
         var executable = !OperatingSystem.IsWindows() ? tool : (Environment.GetEnvironmentVariable("PATH") ?? "")
             .Split(Path.PathSeparator).Where(path => path.Trim().Length > 0)
@@ -73,6 +88,7 @@ public sealed class BuildContext(ICakeContext context) : FrostingContext(context
             {
                 // npm may include credentials or registry responses in its diagnostics.
                 var code = Regex.Match(diagnostic + output, @"\bE(?:403|404)\b").Value;
+                if (notFoundIsNull && code == "E404") return null;
                 throw new CakeException($"{tool} exited with code {process.ExitCode}{(code.Length > 0 ? $" ({code}); ask the owner before retrying" : "")}.");
             }
             return output.Trim();
@@ -83,17 +99,27 @@ public sealed class BuildContext(ICakeContext context) : FrostingContext(context
     public void CheckVersions()
     {
         var version = RequireVersion();
-        using var package = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, PackageDirectory, "package.json")));
         using var lockfile = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "package-lock.json")));
         var locked = lockfile.RootElement.GetProperty("packages");
-        if (package.RootElement.GetProperty("name").GetString() != PackageName
-            || package.RootElement.GetProperty("version").GetString() != version
-            || locked.GetProperty(PackageDirectory).GetProperty("version").GetString() != version)
-            throw new CakeException("Core package and lockfile must match --release-version.");
+        foreach (var release in Packages)
+        {
+            using var package = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, release.Directory, "package.json")));
+            if (package.RootElement.GetProperty("name").GetString() != release.Name
+                || package.RootElement.GetProperty("version").GetString() != version
+                || !locked.TryGetProperty(release.Directory, out var entry) || entry.GetProperty("version").GetString() != version)
+                throw new CakeException($"{release.Name} package and lockfile must match --release-version.");
+        }
+        // IPC must resolve exactly the Core archive released beside it.
+        using (var ipc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, Packages[1].Directory, "package.json"))))
+            if (!ipc.RootElement.TryGetProperty("dependencies", out var dependencies)
+                || !dependencies.TryGetProperty(PackageName, out var core) || core.GetString() != version)
+                throw new CakeException("The IPC package must pin the exact released Core version.");
         foreach (var entry in locked.EnumerateObject().Where(entry => !entry.Name.Contains("node_modules")))
-            if (entry.Value.TryGetProperty("dependencies", out var dependencies)
-                && dependencies.TryGetProperty(PackageName, out var pin) && pin.GetString() != version)
-                throw new CakeException("Workspace Core pins must match --release-version.");
+            foreach (var kind in DependencyKinds)
+                if (entry.Value.TryGetProperty(kind, out var dependencies))
+                    foreach (var release in Packages)
+                        if (dependencies.TryGetProperty(release.Name, out var pin) && pin.GetString() != version)
+                            throw new CakeException($"{entry.Name} {kind} pin of {release.Name} must match --release-version.");
     }
 
     private static string FindRoot()

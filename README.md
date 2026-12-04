@@ -29,7 +29,7 @@ permissions, views, paging and optional runtimes. The APIs are still early and c
 | Surface | Owner |
 |---|---|
 | Core command/runtime library | `packages/core`, published as `@eyeauras/cli-factory` |
-| Optional local gRPC host | `packages/ipc`; packable, registry publication separately authorized |
+| Optional local gRPC host | `packages/ipc`, published as `@eyeauras/cli-factory-ipc` with Core |
 | Optional browser ownership | `packages/playwright`, private |
 | RANDOM HTTP/browser examples and their shared service contract | `integrations/random-*`, private concrete runtime/test consumers |
 | TeamCity product | [iXab3r/teamcity-cli](https://github.com/iXab3r/teamcity-cli), independent build/tests/releases |
@@ -63,7 +63,7 @@ See [runtime modules](docs/runtime-modules.md) and [browser observation](docs/br
 ## Releases and agent guidance
 
 TeamCity builds main through the Cake driver and `build/teamcity.sh`; no GitHub Actions workflow
-publishes packages. Factory releases Core only. The [release guide](docs/npm-release.md) describes
+publishes packages. Factory releases Core and IPC together at one version. The [release guide](docs/npm-release.md) describes
 clean exact-revision packing, credential-free dry runs, npm stage/download integrity receipts,
 owner approval with 2FA and registry/GitHub Release verification. Publication is a separate
 owner approval step after the exact stage has been verified.
