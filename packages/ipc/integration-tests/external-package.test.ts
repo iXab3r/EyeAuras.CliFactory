@@ -51,11 +51,26 @@ process.exitCode=await runHosted({entryPoint:import.meta.url,createDefinition:()
   const pids=results.map(r=>JSON.parse(r.stdout).pid);
   assert.equal(pids[0],pids[1]); assert.notEqual(pids[0],process.pid);
   await writeFile(bin,(await readFile(bin,'utf8'))+'\n// changed artifact\n');
+  // Clients compare manifest identities; the running owner verified its bytes at startup.
+  assert.equal(JSON.parse((await invoke(['who','--json'])).stdout).pid,pids[0]);
+  await invoke(['ipc-server','stop','--json']);
+  // A new owner verifies the deployed bytes and refuses to start on a stale artifact.
   await assert.rejects(invoke(['who','--json']),/stale|reinstall/i);
+  assert.equal(JSON.parse((await invoke(['ipc-server','status','--json'])).stdout).running,false);
   await invoke(['resource','--json']);
   await invoke(['tools','list','--json']);
   await invoke(['--help']);
   await assert.rejects(invoke(['tools','processes','--json']),/stale|reinstall/i);
   await invoke(['ipc-server','status','--json']);
+  // A rebuilt package has a new identity: a running owner of the previous build refuses it.
+  const installed=join(install,'node_modules/synthetic-external-cli');
+  await writePackageBuildManifest(installed);
+  const owner=JSON.parse((await invoke(['who','--json'])).stdout).pid;
+  await writeFile(bin,(await readFile(bin,'utf8'))+'\n// rebuilt artifact\n');
+  await writePackageBuildManifest(installed);
+  await assert.rejects(invoke(['who','--json']),/mismatch/i);
+  assert.equal(JSON.parse((await invoke(['ipc-server','status','--json'])).stdout).pid,owner);
+  await invoke(['ipc-server','stop','--json']);
+  assert.notEqual(JSON.parse((await invoke(['who','--json'])).stdout).pid,owner);
   await invoke(['ipc-server','stop','--json']);
 });

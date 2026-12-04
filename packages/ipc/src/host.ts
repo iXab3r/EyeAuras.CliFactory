@@ -104,12 +104,13 @@ export async function runHosted(
       });
       return application;
     };
-    const resolveBuild = () =>
+    // Only a starting host rehashes deployed bytes; a client compares manifest identities.
+    const resolveBuild = (verify: boolean) =>
       startup("build", async () =>
         createHash("sha256")
           .update(
             JSON.stringify([
-              await readBuildManifest(entryPoint),
+              await readBuildManifest(entryPoint, { verify }),
               applicationId,
               appDefinition.version ?? "",
             ]),
@@ -144,7 +145,7 @@ export async function runHosted(
               : {}),
           },
           createApplication,
-          resolveBuild,
+          () => resolveBuild(true),
         );
       } finally {
         process.off("message", cancel);
@@ -171,7 +172,7 @@ export async function runHosted(
         : await runRemote(
             {
               entryPoint,
-              build: await resolveBuild(),
+              build: await resolveBuild(false),
               environmentKeys,
               ...(options.nodeArguments
                 ? { nodeArguments: options.nodeArguments }

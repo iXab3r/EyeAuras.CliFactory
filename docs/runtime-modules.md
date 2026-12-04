@@ -120,53 +120,79 @@ root `.cli-build.json` atomically only after all builds succeed. It removes the 
 marker before starting, so an interrupted build fails closed. New integrations need no hash list
 or root build-command edit; declare their local dependencies in package.json normally.
 
-Before service work, the runner validates the manifest against deployed dist JS/JSON/proto/native/
+A starting host validates the manifest against deployed dist JS/JSON/proto/native/
 WASM files, runtime scripts, workspace package manifests, root and installed npm locks, Node version
-and platform. Test directories, source-only edits, absolute checkout paths and the marker itself
+and platform, and refuses to start on a mismatch. Test directories, source-only edits, absolute checkout paths and the marker itself
 are excluded. The PW module declares its patched dependency bundle as a runtime input in its
 own package.json; this is a runtime-maintainer detail, not application bootstrap code.
 
 This is a conservative **whole-workspace** fingerprint. Changes to another built CLI can invalidate
-the running host too. Validation rehashes files on launch: this costs disk I/O but catches stale,
-mixed or partial artifacts. It is a compatibility check, not a tamper-proof signature or hot reload.
+the running host too. Only a starting host rehashes files: this costs disk I/O once per owner but
+catches stale, mixed or partial artifacts. It is a compatibility check, not a tamper-proof signature
+or hot reload.
 External packages may instead ship `.cli-package-build.json` prepared by
 `writePackageBuildManifest(packageRoot)` from `@eyeauras/cli-factory-ipc/build` after compilation.
 Declare explicit relative files/directories (no globs) in package.json `files`, including that
 marker. Preparation hashes every declared immutable artifact plus package.json and rejects
 missing files, symlinks and escaped paths. No Factory checkout/root lock/build script is required.
 The ordinary `runHosted({entryPoint, createDefinition})` declaration is unchanged. Nearest-package
-manifest validation takes precedence over a parent workspace marker; a stale package fails closed.
+manifest validation takes precedence over a parent workspace marker; a stale package fails closed
+when a host starts.
 
-Runtime compatibility includes the package artifact, Node version/platform/architecture and the
-resolved installed dependency graph: manifests and all deployed package files, excluding nested
-node_modules (resolved separately) and .git. This is deliberately conservative.
+Runtime compatibility includes the package artifact digest, Node version/platform/architecture and
+the resolved installed dependency graph with its resolution edges. Each dependency contributes its
+package.json bytes and the identity of its installed folder (volume, file id and creation time from
+one stat). No other dependency file is read, so the cost is the same for project, global and
+workspace installs, with or without a hidden lockfile. On filesystems without a creation time
+(birthtime 0, such as NFS or some FUSE mounts) the folder's change time is added, so a reused file id
+cannot match an earlier folder. There, a write into a dependency folder also changes identity and
+fails closed with a build mismatch until `ipc-server stop`.
+
+Reinstall detection relies on npm's recreate-on-change extraction: npm (arborist) retires a changed
+package's folder and extracts the new one into a newly created folder. Reinstalling a dependency
+therefore changes identity even when its package.json is byte-identical (a new prepared tarball of
+the same version, a `file:` or git source). Other package managers (for example yarn v1 or pnpm)
+may reuse folders: run `ipc-server stop` after reinstalling a dependency of the same version with
+them. Patching installed dependency files in place (for example patch-package, a manual edit, or
+editing the sources of a linked workspace package) keeps the identity and is not detected: run
+`ipc-server stop` after such changes. A rename or move of a complete installation within a volume
+keeps its identity. A move across volumes is a copy and gets a new identity, failing closed with a
+build mismatch until `ipc-server stop`. The consumer artifact digest itself is relocatable, while a
+separate copy of the installed dependencies is a distinct install with its own identity. Two copies
+of the same application that share AppData therefore need `ipc-server stop` before switching
+between them.
 Required peers and installed optional peers/platform dependencies participate. Relative deployed
-package locations and dependency-name resolution edges preserve distinct resolution contexts;
-relocating the complete installation preserves identity, while a changed hoisting layout may
-conservatively require stopping the owner. Absolute author/install paths are not stored. Resolution uses standard npm package
-lookup, including ESM-only dependencies. Dependencies are assumed immutable while an invocation
-runs; custom loaders, bundlers and dependency mutation during hashing are unsupported. This is
-build compatibility, not a tamper-proof signature. Stable applicationId still selects the owner;
-a changed build cannot create a parallel owner, and status/stop do not require a valid manifest.
+package locations and dependency-name resolution edges preserve distinct resolution contexts; a
+changed hoisting layout may conservatively require stopping the owner. Absolute author/install paths
+are not stored. Resolution uses standard npm package lookup, including ESM-only dependencies. Native
+realpath is used, with the JavaScript resolver as a fallback on volumes that reject it. Custom loaders
+and bundlers are unsupported. This is build compatibility, not a tamper-proof signature. Stable
+applicationId still selects the owner; a changed build cannot create a parallel owner, and
+status/stop do not require a valid manifest.
 
-Installed-package verification reads the same full package/dependency bytes on every bootstrap.
-The filesystem traversal is synchronous to avoid per-file promise/thread-pool scheduling;
-there is no cache, mtime-only shortcut or dependency exclusion. This blocks the calling process's
-event loop until verification finishes, including JavaScript cancellation callbacks, before
-application work is admitted. Large packages and slow filesystems still pay the full read cost.
-The public build helpers retain their Promise-based API and rejection behavior. This optimization
-applies to the external package manifest path, not ordinary non-hosted integration executables.
+A client never hashes deployed bytes. Each invocation reads the build manifest and the package.json
+of each resolved dependency and stats each dependency folder, so its cost does not grow with package
+size. The client sends that identity; a host answers only when its own identity is equal.
+A starting host computes the same identity with `verify`, rehashing the package artifact (or the
+workspace fingerprint) once, and exits with the sanitized build startup failure when the manifest
+is stale. Every owner therefore runs bytes verified against the manifest its clients name. A running
+owner keeps serving that verified build if deployed files are later edited in place without a new
+manifest; the next owner to start refuses them. There is no content cache.
+The public build helpers keep their Promise-based API; `readBuildManifest` and
+`readPackageBuildManifest` accept `{ verify: true }` for host-side verification.
 
 The IPC package packs runtime JS/types, generated proto and MIT license. Registry publication is
 separate authorization. Prepared IPC and consumer tarballs can be installed together before a
 registry release; do not bundle or copy Factory source/build helpers into the consumer. Run
 `npm run test:external-ipc` for registry dependency acquisition and isolated external package
 smoke; it is separate from the default offline suite. Its runtime uses disposable AppData,
-concurrent clients, a relocated installed package, stale-artifact rejection and status/stop.
+concurrent clients, a relocated installed package, stale-artifact rejection at host start,
+refusal of a rebuilt package by an owner of the previous build and status/stop.
 As with existing Unix sockets, the selected AppData path must fit the platform socket-path limit.
 
 After changing compiled code/dependencies/patches, run the root build, then `ipc-server stop` and retry.
-Missing/stale manifests fail before spawning a host or sending service work. Status/Stop skip
+Missing or malformed manifests fail before spawning a host. A stale build fails when the host
+starts, before it binds an endpoint or admits service work. Status/Stop skip
 manifest and launch-only `idleTimeoutMs`/`maxInvocations` validation, so invalid limits do not
 prevent inspecting/stopping an existing owner or cause an absent owner to start. They still require
 a loadable valid CLI definition and a matching control protocol. A successful workspace-only tsc

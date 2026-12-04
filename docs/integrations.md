@@ -744,7 +744,11 @@ the transport cannot make a service client thread-safe.
 
 Run the **root** `npm run build` before invoking an IPC app; individual tsc builds do not publish
 the whole-workspace compatibility manifest. Changed builds require `ipc-server stop` before
-service work can resume. No manual forwarding, dispose/profile-change adapter, or dependency hash
+service work can resume. Invocations compare only `.cli-build.json`; the host rehashes the
+workspace once when it starts. After an individual tsc build or an in-place edit that leaves
+`.cli-build.json` unchanged, a running owner keeps serving the code it verified at startup, and
+no error is shown. Run the root build and `ipc-server stop`; the next owner then starts on the
+new build, or refuses to start while the manifest is stale. No manual forwarding, dispose/profile-change adapter, or dependency hash
 list belongs in the integration. See [IPC lifecycle and limits](runtime-modules.md).
 When upgrading from the old management name, see the migration note there; do not delete AppData.
 

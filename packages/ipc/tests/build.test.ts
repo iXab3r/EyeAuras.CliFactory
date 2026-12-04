@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -12,6 +12,8 @@ import {
   localCommand,
 } from "@eyeauras/cli-factory";
 import { runHosted } from "../src/host.js";
+import { internalMode } from "../src/endpoint.js";
+import { StartupFailure } from "../src/startup.js";
 import {
   buildFingerprint,
   manifestName,
@@ -286,15 +288,17 @@ test("failed diagnostic sink does not crash runHosted or skip resource disposal"
 test("build manifest follows local workspace code, additions and missing artifacts", async (t) => {
   const f = await fixture(t);
   const initial = await writeBuildManifest(f.root);
-  assert.equal(await readBuildManifest(f.entry), initial);
+  assert.equal(await readBuildManifest(f.entry, { verify: true }), initial);
   await f.put("packages/core/dist/index.js", "export const core = 2;");
-  await assert.rejects(readBuildManifest(f.entry), /stale or incomplete/);
+  await assert.rejects(readBuildManifest(f.entry, { verify: true }), /stale or incomplete/);
+  // A client compares the manifest identity only; a starting host rejects the stale bytes.
+  assert.equal(await readBuildManifest(f.entry), initial);
   assert.notEqual(await writeBuildManifest(f.root), initial);
   await f.put("packages/core/dist/extra.js", "export const extra = 1;");
-  await assert.rejects(readBuildManifest(f.entry), /stale or incomplete/);
+  await assert.rejects(readBuildManifest(f.entry, { verify: true }), /stale or incomplete/);
   await writeBuildManifest(f.root);
   await rm(join(f.root, "packages/core/dist/index.js"));
-  await assert.rejects(readBuildManifest(f.entry), /stale or incomplete/);
+  await assert.rejects(readBuildManifest(f.entry, { verify: true }), /stale or incomplete/);
   await assert.rejects(writeBuildManifest(f.root), /ENOENT/);
 });
 
@@ -308,10 +312,10 @@ test("dependency lock, installed lock and explicitly patched runtime input affec
       packages: { "synthetic-dependency": { version: "2.0.0" } },
     }),
   );
-  await assert.rejects(readBuildManifest(f.entry), /stale or incomplete/);
+  await assert.rejects(readBuildManifest(f.entry, { verify: true }), /stale or incomplete/);
   await writeBuildManifest(f.root);
   await f.put("node_modules/.package-lock.json", "{}");
-  await assert.rejects(readBuildManifest(f.entry), /stale or incomplete/);
+  await assert.rejects(readBuildManifest(f.entry, { verify: true }), /stale or incomplete/);
   await f.put(
     "node_modules/synthetic-dependency/package.json",
     JSON.stringify({ name: "synthetic-dependency", main: "index.js" }),
@@ -333,7 +337,7 @@ test("dependency lock, installed lock and explicitly patched runtime input affec
     "node_modules/synthetic-dependency/index.js",
     "export const patched = 2;",
   );
-  await assert.rejects(readBuildManifest(f.entry), /stale or incomplete/);
+  await assert.rejects(readBuildManifest(f.entry, { verify: true }), /stale or incomplete/);
 });
 
 test("manifest identity is relocatable and excludes tests and source-only edits", async (t) => {
@@ -349,9 +353,46 @@ test("manifest identity is relocatable and excludes tests and source-only edits"
   t.after(() => rm(copy, { recursive: true, force: true }));
   await cp(f.root, copy, { recursive: true });
   assert.equal(
-    await readBuildManifest(join(copy, "packages/app/dist/bin.js")),
+    await readBuildManifest(join(copy, "packages/app/dist/bin.js"), {
+      verify: true,
+    }),
     initial,
   );
+});
+
+test("a host refuses to start on a stale build before it binds or admits work", async (t) => {
+  const f = await fixture(t);
+  await writeBuildManifest(f.root);
+  const appData = join(f.root, "appdata");
+  const appArguments = new AppArguments({
+    AppName: "synthetic-build",
+    Environment: {
+      AppDomainDirectory: f.root,
+      ApplicationExecutablePath: f.entry,
+      EnvironmentAppData: appData,
+      EnvironmentLocalAppData: appData,
+      ProcessId: process.pid,
+    },
+  });
+  const sink = new Writable({ write(_c, _e, done) { done(); } });
+  const host = () =>
+    runHosted(
+      {
+        entryPoint: f.entry,
+        createDefinition: () => ({
+          name: "synthetic-build",
+          description: "fixture",
+          runtime: { appArguments, secretStore: new MemorySecretStore() },
+          commands: [command("inspect", "Inspect fixture", () => null)],
+        }),
+      },
+      [internalMode],
+      { input: Readable.from([]), output: sink, error: sink },
+    );
+  await f.put("packages/core/dist/index.js", "export const core = 2;");
+  assert.equal(await host(), new StartupFailure("build").exitCode);
+  // Build validation precedes runtime storage, ownership and the endpoint.
+  await assert.rejects(stat(appData), { code: "ENOENT" });
 });
 
 test("an absent or interrupted build marker never publishes readiness", async (t) => {
