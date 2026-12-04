@@ -143,16 +143,24 @@ Runtime compatibility includes the package artifact digest, Node version/platfor
 the resolved installed dependency graph with its resolution edges. Each dependency contributes its
 package.json bytes and the identity of its installed folder (volume, file id and creation time from
 one stat). No other dependency file is read, so the cost is the same for project, global and
-workspace installs, with or without a hidden lockfile.
+workspace installs, with or without a hidden lockfile. On filesystems without a creation time
+(birthtime 0, such as NFS or some FUSE mounts) the folder's change time is added, so a reused file id
+cannot match an earlier folder. There, a write into a dependency folder also changes identity and
+fails closed with a build mismatch until `ipc-server stop`.
 
-npm extracts an added, changed or reinstalled package into a newly created folder, so reinstalling a
-dependency changes identity even when its package.json is byte-identical (a new prepared tarball of
-the same version, a `file:` or git source). Patching installed dependency files in place (for
-example patch-package, a manual edit, or editing the sources of a linked workspace package) keeps the
-identity and is not detected: run `ipc-server stop` after such changes. Moving or renaming a complete
-installation keeps its identity; the consumer artifact digest itself is relocatable, while a separate
-copy of the installed dependencies is a distinct install with its own identity. Two copies of the same
-application that share AppData therefore need `ipc-server stop` before switching between them.
+Reinstall detection relies on npm's recreate-on-change extraction: npm (arborist) retires a changed
+package's folder and extracts the new one into a newly created folder. Reinstalling a dependency
+therefore changes identity even when its package.json is byte-identical (a new prepared tarball of
+the same version, a `file:` or git source). Other package managers (for example yarn v1 or pnpm)
+may reuse folders: run `ipc-server stop` after reinstalling a dependency of the same version with
+them. Patching installed dependency files in place (for example patch-package, a manual edit, or
+editing the sources of a linked workspace package) keeps the identity and is not detected: run
+`ipc-server stop` after such changes. A rename or move of a complete installation within a volume
+keeps its identity. A move across volumes is a copy and gets a new identity, failing closed with a
+build mismatch until `ipc-server stop`. The consumer artifact digest itself is relocatable, while a
+separate copy of the installed dependencies is a distinct install with its own identity. Two copies
+of the same application that share AppData therefore need `ipc-server stop` before switching
+between them.
 Required peers and installed optional peers/platform dependencies participate. Relative deployed
 package locations and dependency-name resolution edges preserve distinct resolution contexts; a
 changed hoisting layout may conservatively require stopping the owner. Absolute author/install paths

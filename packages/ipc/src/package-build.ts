@@ -14,11 +14,16 @@ const realpath = (path: string) => {
 /**
  * Installed-folder identity: volume, file id and creation time from one stat. npm extracts an
  * added, changed or reinstalled package into a newly created folder (the previous one is retired
- * first), so this changes on every (re)install even when package.json bytes do not.
+ * first), so this changes on every (re)install even when package.json bytes do not. Other
+ * package managers may reuse folders; their users stop the owner after a same-version reinstall.
+ * Filesystems without a creation time (birthtime 0, e.g. NFS or some FUSE mounts) also add the
+ * change time, so a reused file id cannot match an earlier folder. There, a write into a dependency
+ * folder also changes identity and fails closed with a build mismatch until the owner restarts.
  */
 function folderIdentity(directory: string): string[] {
   const item = lstat(directory, { bigint: true });
-  return [String(item.dev), String(item.ino), String(item.birthtimeNs)];
+  const identity = [String(item.dev), String(item.ino), String(item.birthtimeNs)];
+  return item.birthtimeNs === 0n ? [...identity, String(item.ctimeNs)] : identity;
 }
 const marker = ".cli-package-build.json";
 const readJson = (path: string) => JSON.parse(readFile(path, "utf8"));
@@ -106,7 +111,8 @@ export async function readPackageBuildManifest(entry: string | URL, options: Rea
   // A reinstall changes the folder identity even when package.json is byte-identical. Files
   // patched in place after install (patch-package, manual edits, a linked workspace package's
   // sources) keep the identity: stop the owner after such changes. The consumer artifact stays
-  // relocatable; distinct installed copies of the same dependencies get distinct identities.
+  // relocatable; a rename or move within a volume keeps the identity, while a copy (including a
+  // move across volumes) is a distinct install with a distinct identity.
   const graph = new Map<string, { path: string; digest: string; dependencies: [string, string][] }>();
   // Hoisted packages share lookups: stat each node_modules folder and candidate only once.
   const folders = new Map<string, boolean>();

@@ -111,7 +111,7 @@ test('dependency files patched in place after install keep the identity (documen
   assert.equal(await readPackageBuildManifest(join(root, 'dist/bin.js')), before);
   assert.equal(await readPackageBuildManifest(join(root, 'dist/bin.js'), {verify: true}), before);
 });
-test('moving a complete installation keeps identity; a separate copy is a distinct install', async t => {
+test('a rename within a volume keeps identity; a separate copy is a distinct install', async t => {
   const {root, entry} = await globalInstall(t);
   const before = await readPackageBuildManifest(entry);
   const moved = root + '-moved Ω';
@@ -202,4 +202,20 @@ test('a volume that rejects native realpath falls back to the JS resolver with t
  try{assert.equal(await readPackageBuildManifest(join(root,'dist/bin.js')),expected);}
  finally{fs.realpathSync.native=native;}
  assert.ok(rejected>0,'native realpath was attempted');
+});
+test('without a creation time the folder change time joins the identity, so a reused file id cannot match',async t=>{
+ const root=await fixture(t);const path=await withDependency(root);await writePackageBuildManifest(root);
+ const real=fs.lstatSync;const target=fs.realpathSync.native(path);
+ const stub=(birthtimeNs:bigint,ctimeNs:bigint)=>{
+   (fs as any).lstatSync=(p:fs.PathLike,o?:any)=>{const s=(real as any)(p,o);
+     return o?.bigint&&String(p)===target?Object.assign(Object.create(Object.getPrototypeOf(s)),s,{birthtimeNs,ctimeNs}):s;};
+   syncBuiltinESMExports();
+ };
+ const identity=async(birthtimeNs:bigint,ctimeNs:bigint)=>{stub(birthtimeNs,ctimeNs);try{return await readPackageBuildManifest(join(root,'dist/bin.js'));}finally{(fs as any).lstatSync=real;syncBuiltinESMExports();}};
+ // No btime (NFS, some FUSE mounts): same file id and folder recreated later differ by change time.
+ assert.equal(await identity(0n,1n),await identity(0n,1n));
+ assert.notEqual(await identity(0n,1n),await identity(0n,2n));
+ // With a creation time the change time is ignored, so writes into the folder keep identity.
+ assert.equal(await identity(5n,1n),await identity(5n,2n));
+ assert.notEqual(await identity(5n,1n),await identity(6n,1n));
 });
