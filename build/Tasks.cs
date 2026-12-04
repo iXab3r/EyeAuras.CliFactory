@@ -32,9 +32,10 @@ public sealed class SetVersionTask : AsyncFrostingTask<BuildContext>
             var released = BuildContext.Packages.Select(package => package.Name).ToHashSet();
             if (released.Contains(json["name"]!.GetValue<string>())) json["version"] = version;
             // Exact pins keep IPC on the Core released beside it, and the examples on both.
-            if (json["dependencies"] is JsonObject dependencies)
-                foreach (var name in released.Where(dependencies.ContainsKey)) dependencies[name] = version;
-            // Package files are not HTML: keep "&&" and "+" readable instead of & and +.
+            foreach (var kind in BuildContext.DependencyKinds)
+                if (json[kind] is JsonObject dependencies)
+                    foreach (var name in released.Where(dependencies.ContainsKey)) dependencies[name] = version;
+            // Package files are not HTML: write "&&" and "+" literally, not as JSON Unicode escapes.
             File.WriteAllText(path, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true,
                 Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n");
         }

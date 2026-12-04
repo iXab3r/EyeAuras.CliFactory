@@ -29,6 +29,16 @@ public sealed class BuildContext(ICakeContext context) : FrostingContext(context
     public Task<string> Run(string tool, params string[] arguments) => RunAt(Root, tool, arguments);
 
     public async Task<string> RunAt(string directory, string tool, string[] arguments, IReadOnlyDictionary<string, string>? credentials = null)
+        => (await Invoke(directory, tool, arguments, credentials, notFoundIsNull: false))!;
+
+    /// <summary>Like RunAt, but a failure that npm reports as E404 returns null; any other failure throws.</summary>
+    public Task<string?> RunAtOrNotFound(string directory, string tool, string[] arguments, IReadOnlyDictionary<string, string>? credentials = null)
+        => Invoke(directory, tool, arguments, credentials, notFoundIsNull: true);
+
+    /// <summary>Package dependency fields that can pin a released package.</summary>
+    public static readonly string[] DependencyKinds = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+
+    private async Task<string?> Invoke(string directory, string tool, string[] arguments, IReadOnlyDictionary<string, string>? credentials, bool notFoundIsNull)
     {
         var executable = !OperatingSystem.IsWindows() ? tool : (Environment.GetEnvironmentVariable("PATH") ?? "")
             .Split(Path.PathSeparator).Where(path => path.Trim().Length > 0)
@@ -78,6 +88,7 @@ public sealed class BuildContext(ICakeContext context) : FrostingContext(context
             {
                 // npm may include credentials or registry responses in its diagnostics.
                 var code = Regex.Match(diagnostic + output, @"\bE(?:403|404)\b").Value;
+                if (notFoundIsNull && code == "E404") return null;
                 throw new CakeException($"{tool} exited with code {process.ExitCode}{(code.Length > 0 ? $" ({code}); ask the owner before retrying" : "")}.");
             }
             return output.Trim();
@@ -104,10 +115,11 @@ public sealed class BuildContext(ICakeContext context) : FrostingContext(context
                 || !dependencies.TryGetProperty(PackageName, out var core) || core.GetString() != version)
                 throw new CakeException("The IPC package must pin the exact released Core version.");
         foreach (var entry in locked.EnumerateObject().Where(entry => !entry.Name.Contains("node_modules")))
-            if (entry.Value.TryGetProperty("dependencies", out var dependencies))
-                foreach (var release in Packages)
-                    if (dependencies.TryGetProperty(release.Name, out var pin) && pin.GetString() != version)
-                        throw new CakeException("Workspace pins of released packages must match --release-version.");
+            foreach (var kind in DependencyKinds)
+                if (entry.Value.TryGetProperty(kind, out var dependencies))
+                    foreach (var release in Packages)
+                        if (dependencies.TryGetProperty(release.Name, out var pin) && pin.GetString() != version)
+                            throw new CakeException($"{entry.Name} {kind} pin of {release.Name} must match --release-version.");
     }
 
     private static string FindRoot()

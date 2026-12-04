@@ -21,7 +21,7 @@
   owner starts. Dependencies are identified by package.json plus their installed folder's identity,
   so any reinstall changes identity in project and global installs. Patching installed dependency
   files in place is not detected, and separate installed copies no longer share an identity.
-- `SetVersion` writes package.json without escaping `&&` and `+` as `&` and `+`.
+- `SetVersion` writes `&&` and `+` in package.json literally instead of as JSON Unicode escapes.
 
 ## 0.7.1
 
