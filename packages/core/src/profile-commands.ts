@@ -278,11 +278,12 @@ export function createProfileCommands(
         ...profile.values,
       }));
     }),
-    command("show [name]", "Show one profile", ({ args }, context) =>
-      args.name === undefined
-        ? context.profile
-        : profileStore.get(String(args.name)),
-    ),
+    // `default` says whether commands without --profile use it: an agent reading the profile needs to know.
+    command("show [name]", "Show one profile and whether it is the default", async ({ args }, context) => {
+      const profile = args.name === undefined ? context.profile : await profileStore.get(String(args.name));
+      const { active } = await profileStore.list();
+      return { name: profile.name, default: profile.name === active, values: profile.values };
+    }),
     command(
       "configure [name]",
       "Complete profile settings and authentication",

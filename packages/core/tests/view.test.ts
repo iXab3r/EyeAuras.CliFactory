@@ -215,6 +215,14 @@ test("argument errors print one short usage instead of the command's complete he
   const unknown = await f.run(app, ["items", "shw"]);
   assert.match(unknown.stderr, /^error: unknown command 'shw'\n\(Did you mean show\?\)\nUsage: usage-cli items \[options\] \[command\]\n/);
   assert.equal(unknown.stderr.match(/error:/g)?.length, 1);
+  // With --help the typo is still named instead of the group's help being shown as if the command existed.
+  const unknownHelp = await f.run(app, ["items", "shw", "--help"]);
+  assert.equal(unknownHelp.exitCode, 1);
+  assert.match(unknownHelp.stderr, /^error: unknown command 'shw'\n\(Did you mean show\?\)/);
+  assert.equal(unknownHelp.stdout, "");
+  const knownHelp = await f.run(app, ["items", "show", "--help"]);
+  assert.equal(knownHelp.exitCode, 0);
+  assert.match(knownHelp.stdout, /Usage: usage-cli items show/);
   const [reply] = await f.rpc(app, [["items", "show"]]) as Array<{ error: { message: string } }>;
   assert.match(reply?.error.message ?? "", /Usage: usage-cli items show \[options\] <id>/);
   assert.doesNotMatch(reply?.error.message ?? "", /Options:/);

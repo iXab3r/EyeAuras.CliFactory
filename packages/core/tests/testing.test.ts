@@ -182,7 +182,7 @@ test("non-default fixture identity requires preparation and agrees with the real
     applicationId: "fixture-test", defaultProfile: "uat", profiles: [{ name: "uat" }],
   });
   const cli = f.createApplication(runtime => createCli({ name: "fixture-test", description: "Synthetic fixture", runtime, commands: [] }));
-  assert.deepEqual(await cli.execute(["profile", "show"]), await f.profileStore.get());
+  assert.deepEqual(await cli.execute(["profile", "show"]), { name: "uat", default: true, values: {} });
   assert.deepEqual(await f.profileStore.get(), { name: "uat", values: {} });
 });
 

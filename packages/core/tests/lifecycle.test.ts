@@ -130,7 +130,8 @@ test("profile show uses the selected profile unless an explicit name overrides i
       [["--profile=other", "profile", "show"], "other"],
       [["profile", "show", "default", "--profile", "other"], "default"],
     ] as const) {
-      const expected = await runtime.profileStore.get(name);
+      const profile = await runtime.profileStore.get(name);
+      const expected = { name: profile.name, default: name === "default", values: profile.values };
       assert.deepEqual(await app.execute(argv), expected);
       const cli = io();
       assert.equal(await app.run([...argv, "--json"], cli), 0, cli.err());

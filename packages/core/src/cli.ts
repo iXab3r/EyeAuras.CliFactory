@@ -117,6 +117,34 @@ function rejectUnknownSubcommand(group: Command): void {
   group.error(`error: unknown command '${unknown}'`, { code: "commander.unknownCommand" });
 }
 
+/**
+ * `group typo --help` names the typo, as `group typo` does: Commander prints the group's help before it looks at
+ * the word, so an agent that guessed a command name would read the help of the group as if the command existed.
+ */
+function rejectUnknownBeforeHelp(program: Command, argv: readonly string[]): void {
+  if (!argv.some((token) => token === "--help" || token === "-h")) return;
+  let current = program;
+  for (let index = 0; index < argv.length; index++) {
+    const token = argv[index]!;
+    if (token === "--help" || token === "-h" || token === "--") return;
+    if (token.startsWith("-")) {
+      const [flag] = token.split("=");
+      let option;
+      for (let owner: Command | null = current; owner && !option; owner = owner.parent)
+        option = owner.options.find((candidate) => candidate.long === flag || candidate.short === flag);
+      if (option?.required && !token.includes("=")) index++;
+      continue;
+    }
+    if (current.commands.length === 0) return;
+    const next = current.commands.find((child) => child.name() === token || child.aliases().includes(token));
+    if (!next) {
+      (current as Command & { args: string[] }).args = [token];
+      rejectUnknownSubcommand(current);
+    }
+    current = next!;
+  }
+}
+
 function commandParts(syntax: string): { name: string; arguments: string[] } {
   const [name, ...arguments_] = syntax.trim().split(/\s+/);
   if (!name) {
@@ -588,6 +616,7 @@ export function createCli(definition: CliDefinition): CliApplication {
     });
 
     try {
+      rejectUnknownBeforeHelp(program, argv);
       await program.parseAsync(["node", definition.name, ...argv]);
     } catch (error_) {
       if (error_ instanceof CommanderError) {
