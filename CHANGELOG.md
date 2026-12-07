@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.3
+
+### Fixed
+
+- `group typo --help` fails with `unknown command` and the suggestion, as `group typo` does, instead of
+  printing the group's help as if the mistyped command existed (agents took it for the command's help).
+
+### Changed
+
+- `profile show` returns `{name, default, values}`: `default` says whether commands without `--profile`
+  use this profile.
+
 ## 0.7.2
 
 ### Added

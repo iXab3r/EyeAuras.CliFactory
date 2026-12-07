@@ -9,7 +9,7 @@
     "build": "tsc --project tsconfig.json"
   },
   "dependencies": {
-    "@eyeauras/cli-factory": "0.7.2"
+    "@eyeauras/cli-factory": "0.7.3"
   },
   "exports": {
     ".": "./dist/src/index.js",

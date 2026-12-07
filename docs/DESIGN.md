@@ -143,7 +143,7 @@ after that help. A bare group shows exactly its `--help` text, examples included
 service commands first. Core's local profile, auth and permission commands follow under
 `Configuration`. A parser error prints one error line and that command's one-line usage with a
 `--help` hint, never its complete help. A stray word after a group is an unknown command, with
-Commander's suggestion. One exception remains: Commander's `help <name>` for an unknown name
+Commander's suggestion, also with `--help` (the group's help would read as if the command existed). One exception remains: Commander's `help <name>` for an unknown name
 prints the root help to stderr and exits 1.
 
 A service option may declare `required: true` in its existing `OptionDefinition`. The parser
@@ -401,7 +401,8 @@ actionable configuration command.
 Outside interactive onboarding, a root invocation only shows help and does not read profile or
 authentication storage. Service leaves still check configuration/readiness before their handler.
 `profile show [name]` uses the selected `--profile` (or default) when the positional name is absent;
-an explicit name chooses the profile to display without changing the default.
+an explicit name chooses the profile to display without changing the default. Its result is
+`{name, default, values}`: `default` says whether commands without `--profile` use it.
 
 Profile fields may declare `normalize(value)` for newly supplied values. Core applies it to
 `profile create/set/configure` options and prompted input before profile validation, authentication
