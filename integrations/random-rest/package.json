@@ -20,9 +20,9 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@eyeauras/cli-factory": "0.7.3",
+    "@eyeauras/cli-factory": "0.7.4",
     "@eyeauras/random-common": "0.1.0",
-    "@eyeauras/cli-factory-ipc": "0.7.3"
+    "@eyeauras/cli-factory-ipc": "0.7.4"
   },
   "devDependencies": {
     "msw": "^2.11.0"
