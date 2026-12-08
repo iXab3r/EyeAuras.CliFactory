@@ -204,12 +204,14 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
           { flags: "--limit <n>", description: "Page size", required: true, defaultValue: 1 },
         ] }),
         command("list", "List files", run),
+        command("preview", "Preview file", run, { options: [{ flags: "--help", description: "Service option" }] }),
+        command("apply", "Apply edits", run, { options: [{ flags: "-h, --help", description: "Service option" }] }),
       ]),
       command("folders", "Manage folders", [command("list", "List folders", run)]),
     ]), { name: "store", description: "Tenant store", children: [
-      command("read <path>", "Read entry", run, { options: [
+      command("files", "Store files", [command("read <path>", "Read entry", run, { options: [
         { flags: "--format <format>", description: "Entry format", required: true },
-      ] }),
+      ] })]),
     ], options: [{ flags: "--tenant <tenant>", description: "Store tenant", required: true }] }],
   }));
   const template = ["items", "files", "read", "PATH", "--format", "FORMAT"];
@@ -220,7 +222,10 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
     [["items", "files", "read", "fixture"], template],
     [["--profile", "other", "items", "read"], [...template, "--profile", "other"]],
     [["items", "read", "--help", "-p", "other"], [...template, "--help", "--profile", "other"]],
-    [["store", "read", "x", "--format", "csv"], ["store", "read", "PATH", "--format", "FORMAT", "--tenant", "TENANT"]],
+    [["store", "files", "read", "x", "--format", "csv"], ["store", "files", "read", "PATH", "--format", "FORMAT", "--tenant", "TENANT"]],
+    [["store", "read"], ["store", "files", "read", "PATH", "--format", "FORMAT", "--tenant", "TENANT"]],
+    [["items", "preview", "--help"], ["items", "files", "preview", "-h"]],
+    [["items", "apply", "--help"], ["items", "files", "--help"]],
   ];
   for (const [argv, expected] of cases) {
     const human = await f.run(app, argv);
@@ -230,7 +235,9 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
     assert.deepEqual(JSON.parse(json.stderr).error.next, [expected]);
     const [frame] = await f.rpc(app, [argv]) as Array<{ error: { data: { next: string[][] } } }>;
     assert.deepEqual(frame?.error.data.next, [expected]);
+    if (argv.includes("--help")) assert.match((await f.run(app, expected)).stdout, /^Usage:/);
   }
+  assert.notEqual((await f.run(app, ["items", "help", "--help"])).exitCode, 0);
   for (const word of ["list", "disasm", "instructions"]) {
     const error = JSON.parse((await f.run(app, ["items", word, "--json"])).stderr).error;
     assert.match(error.message, /catalog-cli items --help/);

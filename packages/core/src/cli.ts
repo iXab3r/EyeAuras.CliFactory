@@ -104,37 +104,52 @@ function shortUsage(command: Command, path: string): string {
 /** Recover a misplaced leaf only when the installed subtree gives it one meaning. */
 function usageTemplate(command: Command, code: string, help: boolean): string[] | undefined {
   let leaf = command;
-  if (code === "commander.unknownCommand" || code === "commander.unknownOption") {
-    const word = command.args[0];
-    if (!word || word.startsWith("-") || !command.commands.length) return;
-    const matches: Command[] = [];
-    const visit = (child: Command): void => {
-      if (child.commands.length) child.commands.forEach(visit);
-      else if (child.name() === word) matches.push(child);
-    };
-    command.commands.forEach(visit);
-    if (matches.length !== 1) return;
-    leaf = matches[0]!;
-  } else if (code === "commander.missingMandatoryOptionValue") {
+  const missingOption = code === "commander.missingMandatoryOptionValue";
+  if (missingOption) {
     // Commander reports a missing inherited option on its declaring group.
     while (true) {
       const child = leaf.commands.find(candidate => candidate.name() === leaf.args[0]);
       if (!child) break;
       leaf = child;
     }
-  } else return;
+  } else if (code !== "commander.unknownCommand" && code !== "commander.unknownOption") return;
 
-  const path: string[] = [];
-  for (let node = leaf; node.parent; node = node.parent) path.unshift(node.name());
-  const argv = [...path, ...leaf.registeredArguments.filter(arg => arg.required).map(arg => arg.name().toUpperCase())];
-  for (let node: Command | null = leaf; node; node = node.parent) {
+  const word = leaf.args[0];
+  if (word && !word.startsWith("-") && leaf.commands.length) {
+    const matches: Command[] = [];
+    const visit = (child: Command): void => {
+      if (child.commands.length) child.commands.forEach(visit);
+      else if (child.name() === word) matches.push(child);
+    };
+    leaf.commands.forEach(visit);
+    if (matches.length !== 1) return;
+    leaf = matches[0]!;
+  } else if (!missingOption) return;
+
+  const path: Command[] = [];
+  for (let node = leaf; node.parent; node = node.parent) path.unshift(node);
+  let helpFlag: string | undefined;
+  if (help) {
+    // A service option can consume a help spelling. Show the closest accessible help.
+    while (true) {
+      helpFlag = ["--help", "-h"].find(flag => !path.some(node =>
+        node.options.some(option => option.long === flag || option.short === flag)));
+      if (helpFlag) break;
+      path.pop();
+    }
+  }
+  const argv = path.map(node => node.name());
+  if (path.at(-1) === leaf) {
+    argv.push(...leaf.registeredArguments.filter(arg => arg.required).map(arg => arg.name().toUpperCase()));
+  }
+  for (const node of path.reverse()) {
     for (const option of node.options) {
       if (!option.mandatory || option.defaultValue !== undefined) continue;
       argv.push((option.long ?? option.short)!);
       if (option.required) argv.push(option.name().toUpperCase().replaceAll("-", "_"));
     }
   }
-  if (help) argv.push("--help");
+  if (helpFlag) argv.push(helpFlag);
   const profile = leaf.optsWithGlobals().profile;
   if (typeof profile === "string") argv.push("--profile", profile);
   return argv;
@@ -338,7 +353,8 @@ export function createCli(definition: CliDefinition): CliApplication {
       if (!command.commands.length) return;
       // Recognized options and their values have already been parsed, including --profile.
       for (const word of command.args) {
-        if (word === "--help" || word === "-h" || word === "--" || word === "help") return;
+        if (word === "--help" || word === "-h" || word === "--") return;
+        if (word === "help" && command.createHelp().visibleCommands(command).some(child => child.name() === word)) return;
         if (word.startsWith("-")) continue;
         command.args = [word];
         helpTarget = command;
