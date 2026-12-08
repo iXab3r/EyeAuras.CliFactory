@@ -101,6 +101,61 @@ function shortUsage(command: Command, path: string): string {
   return `Usage: ${path} ${command.usage()}\nRun '${path} --help' for details.`;
 }
 
+/** Recover a misplaced leaf only when the installed subtree gives it one meaning. */
+function usageTemplate(command: Command, code: string, help: boolean): string[] | undefined {
+  let leaf = command;
+  const missingOption = code === "commander.missingMandatoryOptionValue";
+  if (missingOption) {
+    // Commander reports a missing inherited option on its declaring group.
+    while (true) {
+      const child = leaf.commands.find(candidate => candidate.name() === leaf.args[0]);
+      if (!child) break;
+      leaf = child;
+    }
+  } else if (code !== "commander.unknownCommand" && code !== "commander.unknownOption") return;
+
+  const word = leaf.args[0];
+  if (word && !word.startsWith("-") && leaf.commands.length) {
+    const matches: Command[] = [];
+    const visit = (child: Command): void => {
+      if (child.commands.length) child.commands.forEach(visit);
+      else if (child.name() === word) matches.push(child);
+    };
+    leaf.commands.forEach(visit);
+    if (matches.length !== 1) return;
+    leaf = matches[0]!;
+  } else if (!missingOption) return;
+
+  const path: Command[] = [];
+  for (let node = leaf; node.parent; node = node.parent) path.unshift(node);
+  let helpFlag: string | undefined;
+  if (help) {
+    // A service option can consume a help spelling. Show the closest accessible help.
+    while (true) {
+      helpFlag = ["--help", "-h"].find(flag => !path.some(node =>
+        node.options.some(option => option.long === flag || option.short === flag)));
+      if (helpFlag) break;
+      path.pop();
+    }
+  }
+  const argv = path.map(node => node.name());
+  if (helpFlag) {
+    argv.push(helpFlag);
+  } else {
+    argv.push(...leaf.registeredArguments.filter(arg => arg.required).map(arg => arg.name().toUpperCase()));
+    for (const node of path.reverse()) {
+      for (const option of node.options) {
+        if (!option.mandatory || option.defaultValue !== undefined) continue;
+        argv.push((option.long ?? option.short)!);
+        if (option.required) argv.push(option.name().toUpperCase().replaceAll("-", "_"));
+      }
+    }
+  }
+  const profile = leaf.optsWithGlobals().profile;
+  if (typeof profile === "string") argv.push("--profile", profile);
+  return argv;
+}
+
 function addExamples(command: Command, cliName: string, examples?: readonly string[]): void {
   if (!examples?.length) return;
   const lines = examples.map((example) => `  ${cliName} ${example}`).join("\n");
@@ -115,34 +170,6 @@ function rejectUnknownSubcommand(group: Command): void {
   const report = (group as Command & { unknownCommand?: () => never }).unknownCommand;
   if (typeof report === "function") report.call(group);
   group.error(`error: unknown command '${unknown}'`, { code: "commander.unknownCommand" });
-}
-
-/**
- * `group typo --help` names the typo, as `group typo` does: Commander prints the group's help before it looks at
- * the word, so an agent that guessed a command name would read the help of the group as if the command existed.
- */
-function rejectUnknownBeforeHelp(program: Command, argv: readonly string[]): void {
-  if (!argv.some((token) => token === "--help" || token === "-h")) return;
-  let current = program;
-  for (let index = 0; index < argv.length; index++) {
-    const token = argv[index]!;
-    if (token === "--help" || token === "-h" || token === "--") return;
-    if (token.startsWith("-")) {
-      const [flag] = token.split("=");
-      let option;
-      for (let owner: Command | null = current; owner && !option; owner = owner.parent)
-        option = owner.options.find((candidate) => candidate.long === flag || candidate.short === flag);
-      if (option?.required && !token.includes("=")) index++;
-      continue;
-    }
-    if (current.commands.length === 0) return;
-    const next = current.commands.find((child) => child.name() === token || child.aliases().includes(token));
-    if (!next) {
-      (current as Command & { args: string[] }).args = [token];
-      rejectUnknownSubcommand(current);
-    }
-    current = next!;
-  }
 }
 
 function commandParts(syntax: string): { name: string; arguments: string[] } {
@@ -293,7 +320,7 @@ export function createCli(definition: CliDefinition): CliApplication {
       .name(definition.name)
       .description(definition.description)
       .showSuggestionAfterError()
-      .helpCommand(true)
+      .helpCommand(false)
       .option("--json", "Emit machine-readable JSON")
       .option("--verbose", "Show full diagnostics for a failure")
       .option(
@@ -322,7 +349,30 @@ export function createCli(definition: CliDefinition): CliApplication {
         capturedError += text;
       },
     });
-    program.exitOverride();
+    let helpTarget: Command | undefined;
+    program.on("beforeAllHelp", ({ command }: { command: Command }) => {
+      if (!command.commands.length) return;
+      // Recognized options and their values have already been parsed, including --profile.
+      for (const word of command.args) {
+        if (word === "--help" || word === "-h" || word === "--") return;
+        if (word === "help" && command.createHelp().visibleCommands(command).some(child => child.name() === word)) return;
+        if (word.startsWith("-")) continue;
+        command.args = [word];
+        helpTarget = command;
+        rejectUnknownSubcommand(command);
+        return;
+      }
+    });
+    const installParserExit = (command: Command) => command.exitOverride(error => {
+      const template = usageTemplate(command, error.code, command === helpTarget);
+      if (template) {
+        const message = error.code === "commander.missingMandatoryOptionValue"
+          ? error.message : `error: unknown command '${command.args[0]}'`;
+        throw new CliError(message, { code: "usage", next: [template] });
+      }
+      throw error;
+    });
+    installParserExit(program);
     // Commander's own output, so a bare group shows exactly what --help shows, examples included.
     const showHelp = (target: Command) => {
       if (execution.classification) return;
@@ -511,6 +561,7 @@ export function createCli(definition: CliDefinition): CliApplication {
         .description(item.description)
         .configureOutput(parent.configureOutput())
         .allowExcessArguments(item.run === undefined && item.runLocal === undefined);
+      installParserExit(current);
       if (item.group) current.helpGroup(`${item.group}:`);
       if (item.permission) {
         current.addHelpText(
@@ -575,6 +626,22 @@ export function createCli(definition: CliDefinition): CliApplication {
       );
     for (const item of definition.builtins ?? [])
       addDefinition(program, definition.name, item, false);
+    if (!program.commands.some(child => child.name() === "help")) {
+      // Parse 'help [command]' normally. Commander's implicit help command drops extra operands.
+      const help = program.command("help [command]").description("display help for command")
+        .helpOption(false).option("-h, --help", "display help for command")
+        .allowExcessArguments(true);
+      installParserExit(help);
+      help.action((name?: string) => {
+        const extra = help.args[1];
+        if (extra !== undefined) throw new CliError(`error: unexpected argument '${extra}'\nUsage: ${definition.name} help [command]`, { code: "usage" });
+        const target = name === undefined ? program : program.commands.find(child => child.name() === name);
+        if (target) target.help();
+        program.args = [name!];
+        helpTarget = program;
+        rejectUnknownSubcommand(program);
+      });
+    }
     program
       .allowExcessArguments(true)
       .showHelpAfterError(shortUsage(program, definition.name));
@@ -616,7 +683,6 @@ export function createCli(definition: CliDefinition): CliApplication {
     });
 
     try {
-      rejectUnknownBeforeHelp(program, argv);
       await program.parseAsync(["node", definition.name, ...argv]);
     } catch (error_) {
       if (error_ instanceof CommanderError) {

@@ -141,10 +141,10 @@ appear under that heading, with groups and their members in declaration order. A
 definition may list `examples`: invocations without the CLI name, which Core prefixes and shows
 after that help. A bare group shows exactly its `--help` text, examples included. Root help lists
 service commands first. Core's local profile, auth and permission commands follow under
-`Configuration`. A parser error prints one error line and that command's one-line usage with a
-`--help` hint, never its complete help. A stray word after a group is an unknown command, with
-Commander's suggestion, also with `--help` (the group's help would read as if the command existed). One exception remains: Commander's `help <name>` for an unknown name
-prints the root help to stderr and exits 1.
+`Configuration`. A stray word after a group produces a usage error, including when followed by
+`--help`. The diagnostic gives a canonical command when the catalog identifies one unique leaf.
+Other unknown names use Commander's suggestions and the group's short usage. `help <name>`
+applies the same discovery rules from the root and exits 1 for an unsupported path.
 
 A service option may declare `required: true` in its existing `OptionDefinition`. The parser
 rejects a missing required value before profile onboarding, secret-store access or the handler, in
@@ -515,6 +515,12 @@ plus `name` and `stack` fields with `--verbose`. The diagnostics follow the cros
 - `message` is the same safe text a person sees.
 - `profile` is present once one was selected, whether or not the error was typed.
 - Each `next` argv ends with `--profile <selected>`.
+
+For a misplaced command with one exact leaf name in the current group’s subtree, a usage
+error carries the canonical command and its required inputs in `next`. Uppercase words stand
+for values the caller supplies. Help requests point directly to help without value placeholders.
+Missing mandatory options use the command template. An ambiguous
+or unknown name retains the group’s usual usage and help. Discovery uses only parser metadata.
 
 The form reaches each caller as follows:
 - **CLI with `--json`:** the failure is one line on stderr, `{"error": {...}}`. Other stderr lines
