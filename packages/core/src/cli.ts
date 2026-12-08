@@ -320,7 +320,7 @@ export function createCli(definition: CliDefinition): CliApplication {
       .name(definition.name)
       .description(definition.description)
       .showSuggestionAfterError()
-      .helpCommand(true)
+      .helpCommand(false)
       .option("--json", "Emit machine-readable JSON")
       .option("--verbose", "Show full diagnostics for a failure")
       .option(
@@ -351,11 +351,6 @@ export function createCli(definition: CliDefinition): CliApplication {
     });
     let helpTarget: Command | undefined;
     program.on("beforeAllHelp", ({ command }: { command: Command }) => {
-      // The built-in 'help [command]' otherwise discards all operands after the first command name.
-      if (program.args[0] === "help" && !program.commands.some(child => child.name() === "help")) {
-        const extra = program.args.slice(2).find(arg => arg !== "-h" && arg !== "--help");
-        if (extra !== undefined) throw new CliError(`error: unexpected argument '${extra}'\nUsage: ${definition.name} help [command]`, { code: "usage" });
-      }
       if (!command.commands.length) return;
       // Recognized options and their values have already been parsed, including --profile.
       for (const word of command.args) {
@@ -631,6 +626,22 @@ export function createCli(definition: CliDefinition): CliApplication {
       );
     for (const item of definition.builtins ?? [])
       addDefinition(program, definition.name, item, false);
+    if (!program.commands.some(child => child.name() === "help")) {
+      // Parse 'help [command]' normally. Commander's implicit help command drops extra operands.
+      const help = program.command("help [command]").description("display help for command")
+        .helpOption(false).option("-h, --help", "display help for command")
+        .allowExcessArguments(true);
+      installParserExit(help);
+      help.action((name?: string) => {
+        const extra = help.args[1];
+        if (extra !== undefined) throw new CliError(`error: unexpected argument '${extra}'\nUsage: ${definition.name} help [command]`, { code: "usage" });
+        const target = name === undefined ? program : program.commands.find(child => child.name() === name);
+        if (target) target.help();
+        program.args = [name!];
+        helpTarget = program;
+        rejectUnknownSubcommand(program);
+      });
+    }
     program
       .allowExcessArguments(true)
       .showHelpAfterError(shortUsage(program, definition.name));

@@ -242,6 +242,10 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
   }
   assert.notEqual((await f.run(app, ["items", "help", "--help"])).exitCode, 0);
   assert.equal((await f.run(app, ["help", "items"])).exitCode, 0);
+  assert.notEqual((await f.run(app, ["help", "items", "--", "--help"])).exitCode, 0);
+  const badHelpOption = await f.run(app, ["help", "--typo", "--help"]);
+  assert.notEqual(badHelpOption.exitCode, 0);
+  assert.match(badHelpOption.stderr, /unknown option '--typo'/);
   const extra = await f.run(app, ["help", "items", "what", "--help"]);
   assert.notEqual(extra.exitCode, 0);
   assert.match(extra.stderr, /unexpected argument 'what'/);
