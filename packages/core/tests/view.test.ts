@@ -205,6 +205,8 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
         ] }),
         command("list", "List files", run),
         command("preview", "Preview file", run, { options: [{ flags: "--help", description: "Service option" }] }),
+        command("count", "Read a count", run, { options: [{ flags: "--count <n>", description: "Quantity", required: true,
+          parse: value => { if (!/^\d+$/.test(value)) throw new Error("Expected an integer."); return Number(value); } }] }),
         command("apply", "Apply edits", run, { options: [{ flags: "-h, --help", description: "Service option" }] }),
       ]),
       command("folders", "Manage folders", [command("list", "List folders", run)]),
@@ -218,13 +220,14 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
   const cases: Array<[string[], string[]]> = [
     [["items", "read"], template],
     [["items", "read", "--format", "text"], template],
-    [["items", "read", "--help"], [...template, "--help"]],
+    [["items", "read", "--help"], ["items", "files", "read", "--help"]],
     [["items", "files", "read", "fixture"], template],
     [["--profile", "other", "items", "read"], [...template, "--profile", "other"]],
-    [["items", "read", "--help", "-p", "other"], [...template, "--help", "--profile", "other"]],
+    [["items", "read", "--help", "-p", "other"], ["items", "files", "read", "--help", "--profile", "other"]],
     [["store", "files", "read", "x", "--format", "csv"], ["store", "files", "read", "PATH", "--format", "FORMAT", "--tenant", "TENANT"]],
     [["store", "read"], ["store", "files", "read", "PATH", "--format", "FORMAT", "--tenant", "TENANT"]],
     [["items", "preview", "--help"], ["items", "files", "preview", "-h"]],
+    [["items", "count", "--help"], ["items", "files", "count", "--help"]],
     [["items", "apply", "--help"], ["items", "files", "--help"]],
   ];
   for (const [argv, expected] of cases) {
@@ -238,6 +241,10 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
     if (argv.includes("--help")) assert.match((await f.run(app, expected)).stdout, /^Usage:/);
   }
   assert.notEqual((await f.run(app, ["items", "help", "--help"])).exitCode, 0);
+  assert.equal((await f.run(app, ["help", "items"])).exitCode, 0);
+  const extra = await f.run(app, ["help", "items", "what", "--help"]);
+  assert.notEqual(extra.exitCode, 0);
+  assert.match(extra.stderr, /unexpected argument 'what'/);
   for (const word of ["list", "disasm", "instructions"]) {
     const error = JSON.parse((await f.run(app, ["items", word, "--json"])).stderr).error;
     assert.match(error.message, /catalog-cli items --help/);

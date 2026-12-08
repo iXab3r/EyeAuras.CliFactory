@@ -518,7 +518,8 @@ plus `name` and `stack` fields with `--verbose`. The diagnostics follow the cros
 
 For a misplaced command with one exact leaf name in the current group’s subtree, a usage
 error carries the canonical command and its required inputs in `next`. Uppercase words stand
-for values the caller supplies. Missing mandatory options use the same template. An ambiguous
+for values the caller supplies. Help requests point directly to help without value placeholders.
+Missing mandatory options use the command template. An ambiguous
 or unknown name retains the group’s usual usage and help. Discovery uses only parser metadata.
 
 The form reaches each caller as follows:

@@ -139,17 +139,18 @@ function usageTemplate(command: Command, code: string, help: boolean): string[] 
     }
   }
   const argv = path.map(node => node.name());
-  if (path.at(-1) === leaf) {
+  if (helpFlag) {
+    argv.push(helpFlag);
+  } else {
     argv.push(...leaf.registeredArguments.filter(arg => arg.required).map(arg => arg.name().toUpperCase()));
-  }
-  for (const node of path.reverse()) {
-    for (const option of node.options) {
-      if (!option.mandatory || option.defaultValue !== undefined) continue;
-      argv.push((option.long ?? option.short)!);
-      if (option.required) argv.push(option.name().toUpperCase().replaceAll("-", "_"));
+    for (const node of path.reverse()) {
+      for (const option of node.options) {
+        if (!option.mandatory || option.defaultValue !== undefined) continue;
+        argv.push((option.long ?? option.short)!);
+        if (option.required) argv.push(option.name().toUpperCase().replaceAll("-", "_"));
+      }
     }
   }
-  if (helpFlag) argv.push(helpFlag);
   const profile = leaf.optsWithGlobals().profile;
   if (typeof profile === "string") argv.push("--profile", profile);
   return argv;
@@ -350,6 +351,11 @@ export function createCli(definition: CliDefinition): CliApplication {
     });
     let helpTarget: Command | undefined;
     program.on("beforeAllHelp", ({ command }: { command: Command }) => {
+      // The built-in 'help [command]' otherwise discards all operands after the first command name.
+      if (program.args[0] === "help" && !program.commands.some(child => child.name() === "help")) {
+        const extra = program.args.slice(2).find(arg => arg !== "-h" && arg !== "--help");
+        if (extra !== undefined) throw new CliError(`error: unexpected argument '${extra}'\nUsage: ${definition.name} help [command]`, { code: "usage" });
+      }
       if (!command.commands.length) return;
       // Recognized options and their values have already been parsed, including --profile.
       for (const word of command.args) {
