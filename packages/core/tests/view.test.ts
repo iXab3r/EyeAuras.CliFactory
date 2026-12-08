@@ -206,11 +206,23 @@ test("usage errors suggest a unique nested leaf and its required inputs across t
         command("list", "List files", run),
       ]),
       command("folders", "Manage folders", [command("list", "List folders", run)]),
-    ])],
+    ]), { name: "store", description: "Tenant store", children: [
+      command("read <path>", "Read entry", run, { options: [
+        { flags: "--format <format>", description: "Entry format", required: true },
+      ] }),
+    ], options: [{ flags: "--tenant <tenant>", description: "Store tenant", required: true }] }],
   }));
   const template = ["items", "files", "read", "PATH", "--format", "FORMAT"];
-  for (const argv of [["items", "read"], ["items", "read", "--format", "text"], ["items", "read", "--help"], ["items", "files", "read", "fixture"], ["--profile", "other", "items", "read"]]) {
-    const expected = [...template, ...(argv.includes("--help") ? ["--help"] : []), ...(argv.includes("--profile") ? ["--profile", "other"] : [])];
+  const cases: Array<[string[], string[]]> = [
+    [["items", "read"], template],
+    [["items", "read", "--format", "text"], template],
+    [["items", "read", "--help"], [...template, "--help"]],
+    [["items", "files", "read", "fixture"], template],
+    [["--profile", "other", "items", "read"], [...template, "--profile", "other"]],
+    [["items", "read", "--help", "-p", "other"], [...template, "--help", "--profile", "other"]],
+    [["store", "read", "x", "--format", "csv"], ["store", "read", "PATH", "--format", "FORMAT", "--tenant", "TENANT"]],
+  ];
+  for (const [argv, expected] of cases) {
     const human = await f.run(app, argv);
     assert.ok(human.stderr.endsWith(`Next:\n  catalog-cli ${expected.join(" ")}\n`), human.stderr);
     assert.doesNotMatch(human.stderr, /Did you mean|unknown option/);
