@@ -101,6 +101,50 @@ function shortUsage(command: Command, path: string): string {
   return `Usage: ${path} ${command.usage()}\nRun '${path} --help' for details.`;
 }
 
+/** Recover a misplaced leaf only when the installed subtree gives it one meaning. */
+function usageTemplate(command: Command, code: string): string[] | undefined {
+  let leaf = command;
+  if (code === "commander.unknownCommand" || code === "commander.unknownOption") {
+    const word = command.args[0];
+    if (!word || word.startsWith("-") || !command.commands.length) return;
+    const matches: Command[] = [];
+    const visit = (child: Command): void => {
+      if (child.commands.length) child.commands.forEach(visit);
+      else if (child.name() === word) matches.push(child);
+    };
+    command.commands.forEach(visit);
+    if (matches.length !== 1) return;
+    leaf = matches[0]!;
+  } else if (code !== "commander.missingMandatoryOptionValue") return;
+
+  const path: string[] = [];
+  for (let node = leaf; node.parent; node = node.parent) path.unshift(node.name());
+  const argv = [...path, ...leaf.registeredArguments.filter(arg => arg.required).map(arg => arg.name().toUpperCase())];
+  for (let node: Command | null = leaf; node; node = node.parent) {
+    for (const option of node.options) {
+      if (!option.mandatory || option.defaultValue !== undefined) continue;
+      argv.push((option.long ?? option.short)!);
+      if (option.required) argv.push(option.name().toUpperCase().replaceAll("-", "_"));
+    }
+  }
+  const profile = command.optsWithGlobals().profile;
+  if (typeof profile === "string") argv.push("--profile", profile);
+  return argv;
+}
+
+function installParserExit(command: Command, argv: readonly string[]): void {
+  command.exitOverride(error => {
+    const template = usageTemplate(command, error.code);
+    if (template) {
+      if (globalFlagRequested(argv, "--help") || globalFlagRequested(argv, "-h")) template.push("--help");
+      const message = error.code === "commander.missingMandatoryOptionValue"
+        ? error.message : `error: unknown command '${command.args[0]}'`;
+      throw new CliError(message, { code: "usage", next: [template] });
+    }
+    throw error;
+  });
+}
+
 function addExamples(command: Command, cliName: string, examples?: readonly string[]): void {
   if (!examples?.length) return;
   const lines = examples.map((example) => `  ${cliName} ${example}`).join("\n");
@@ -322,7 +366,7 @@ export function createCli(definition: CliDefinition): CliApplication {
         capturedError += text;
       },
     });
-    program.exitOverride();
+    installParserExit(program, argv);
     // Commander's own output, so a bare group shows exactly what --help shows, examples included.
     const showHelp = (target: Command) => {
       if (execution.classification) return;
@@ -511,6 +555,7 @@ export function createCli(definition: CliDefinition): CliApplication {
         .description(item.description)
         .configureOutput(parent.configureOutput())
         .allowExcessArguments(item.run === undefined && item.runLocal === undefined);
+      installParserExit(current, argv);
       if (item.group) current.helpGroup(`${item.group}:`);
       if (item.permission) {
         current.addHelpText(

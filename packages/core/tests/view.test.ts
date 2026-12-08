@@ -191,6 +191,43 @@ test("help groups siblings in declaration order, adds examples and keeps local c
   assert.match(root.stdout, /Commands:\n\s+items[^\n]*\n[\s\S]*Configuration:\n\s+profile/);
 });
 
+test("usage errors suggest a unique nested leaf and its required inputs across transports", async t => {
+  const f = await createCliFixture(t, { applicationId: "catalog-cli" });
+  let calls = 0;
+  const run = () => ++calls;
+  const app = f.createApplication(runtime => createCli({
+    name: "catalog-cli", description: "Catalog fixture", runtime,
+    commands: [command("items", "Manage items", [
+      command("files", "Manage files", [
+        command("read <path>", "Read a file", run, { options: [
+          { flags: "-f, --format <format>", description: "File format", required: true },
+          { flags: "--limit <n>", description: "Page size", required: true, defaultValue: 1 },
+        ] }),
+        command("list", "List files", run),
+      ]),
+      command("folders", "Manage folders", [command("list", "List folders", run)]),
+    ])],
+  }));
+  const template = ["items", "files", "read", "PATH", "--format", "FORMAT"];
+  for (const argv of [["items", "read"], ["items", "read", "--format", "text"], ["items", "read", "--help"], ["items", "files", "read", "fixture"], ["--profile", "other", "items", "read"]]) {
+    const expected = [...template, ...(argv.includes("--help") ? ["--help"] : []), ...(argv.includes("--profile") ? ["--profile", "other"] : [])];
+    const human = await f.run(app, argv);
+    assert.ok(human.stderr.endsWith(`Next:\n  catalog-cli ${expected.join(" ")}\n`), human.stderr);
+    assert.doesNotMatch(human.stderr, /Did you mean|unknown option/);
+    const json = await f.run(app, [...argv, "--json"]);
+    assert.deepEqual(JSON.parse(json.stderr).error.next, [expected]);
+    const [frame] = await f.rpc(app, [argv]) as Array<{ error: { data: { next: string[][] } } }>;
+    assert.deepEqual(frame?.error.data.next, [expected]);
+  }
+  for (const word of ["list", "disasm", "instructions"]) {
+    const error = JSON.parse((await f.run(app, ["items", word, "--json"])).stderr).error;
+    assert.match(error.message, /catalog-cli items --help/);
+    assert.equal(error.next, undefined);
+  }
+  assert.equal(calls, 0);
+  assert.equal(await app.execute(["items", "files", "read", "fixture", "--format", "text"]), 1);
+});
+
 test("argument errors print one short usage instead of the command's complete help", async (t) => {
   const f = await createCliFixture(t, { applicationId: "usage-cli" });
   const app = f.createApplication((runtime) => createCli({

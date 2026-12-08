@@ -516,6 +516,11 @@ plus `name` and `stack` fields with `--verbose`. The diagnostics follow the cros
 - `profile` is present once one was selected, whether or not the error was typed.
 - Each `next` argv ends with `--profile <selected>`.
 
+For a misplaced command with one exact leaf name in the current group’s subtree, a usage
+error carries the canonical command and its required inputs in `next`. Uppercase words stand
+for values the caller supplies. Missing mandatory options use the same template. An ambiguous
+or unknown name retains the group’s usual usage and help. Discovery uses only parser metadata.
+
 The form reaches each caller as follows:
 - **CLI with `--json`:** the failure is one line on stderr, `{"error": {...}}`. Other stderr lines
   an integration documents, such as saved artifact paths, may precede it. stdout stays empty,
