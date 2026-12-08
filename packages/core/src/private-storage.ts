@@ -1,4 +1,4 @@
-import { mkdir, chmod } from "node:fs/promises";
+import { mkdir, chmod, lstat } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -30,7 +30,11 @@ async function windows(script: string): Promise<void> {
 export async function privateDirectory(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
-    await chmod(path, 0o700);
+    const directory = await lstat(path);
+    if (!directory.isDirectory() || directory.uid !== process.geteuid!()) {
+      throw new Error("Private storage requires a directory owned by the current user.");
+    }
+    if ((directory.mode & 0o7777) !== 0o700) await chmod(path, 0o700);
     return;
   }
   await windows(`
