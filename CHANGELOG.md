@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.4
+
+### Fixed
+
+- A POSIX IPC owner reuses its private runtime directory without requiring permission to change its mode.
+- Usage errors suggest the full command path and required inputs for a uniquely identifiable command.
+  Human, JSON and RPC clients receive the same suggestion, including the selected profile.
+
 ## 0.7.3
 
 ### Fixed
